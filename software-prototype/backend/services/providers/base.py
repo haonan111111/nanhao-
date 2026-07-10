@@ -6,6 +6,9 @@ from __future__ import annotations
 from typing import Any, Protocol
 
 
+REQUIRED_REPLY_FIELDS = ("text", "tts_text", "display_text", "intent", "emotion", "action")
+
+
 class LLMProvider(Protocol):
     name: str
 
@@ -18,6 +21,30 @@ class LLMProvider(Protocol):
         summary_memory: list[str],
     ) -> dict[str, Any]:
         """Return a normalized reply dict for the session protocol."""
+
+
+class ProviderContractError(ValueError):
+    """Raised when a real provider response does not match the device contract."""
+
+
+def validate_reply_contract(reply: dict[str, Any], *, provider_name: str) -> dict[str, str]:
+    missing = [field for field in REQUIRED_REPLY_FIELDS if field not in reply]
+    if missing:
+        raise ProviderContractError(
+            f"{provider_name} response missing required reply fields: {', '.join(missing)}"
+        )
+
+    invalid = [
+        field
+        for field in REQUIRED_REPLY_FIELDS
+        if not isinstance(reply[field], str) or not reply[field].strip()
+    ]
+    if invalid:
+        raise ProviderContractError(
+            f"{provider_name} response has invalid required reply fields: {', '.join(invalid)}"
+        )
+
+    return {field: reply[field].strip() for field in REQUIRED_REPLY_FIELDS}
 
 
 def normalize_reply(reply: dict[str, Any]) -> dict[str, Any]:

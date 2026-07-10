@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from .base import normalize_reply
+from .base import ProviderContractError, normalize_reply, validate_reply_contract
 
 
 class DoubaoProviderError(RuntimeError):
@@ -146,8 +146,12 @@ class DoubaoProvider:
     def _parse_content(self, content: str) -> dict[str, Any]:
         try:
             parsed = json.loads(content)
-        except json.JSONDecodeError:
-            parsed = {"text": content}
+        except json.JSONDecodeError as exc:
+            raise DoubaoProviderError("Doubao response content must be valid JSON") from exc
         if not isinstance(parsed, dict):
-            parsed = {"text": str(parsed)}
-        return normalize_reply(parsed)
+            raise DoubaoProviderError("Doubao response content must be a JSON object")
+        try:
+            validated = validate_reply_contract(parsed, provider_name="Doubao")
+        except ProviderContractError as exc:
+            raise DoubaoProviderError(str(exc)) from exc
+        return normalize_reply(validated)

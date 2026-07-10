@@ -149,3 +149,5 @@ http://127.0.0.1:8787
 - Provider probing exits `3` when a real provider is configured but network probing is not explicitly allowed.
 - Provider probing exits `4` when a real provider call fails, and error output must redact secret values.
 - Tests use a local OpenAI-compatible HTTP server to validate network behavior without contacting external vendors.
+- Real LLM provider content must be valid JSON with non-empty string fields: `text`, `tts_text`, `display_text`, `intent`, `emotion`, and `action`.
+- Non-JSON content, missing required fields, empty required fields, or non-string required fields must fail visibly instead of being normalized into a successful reply.

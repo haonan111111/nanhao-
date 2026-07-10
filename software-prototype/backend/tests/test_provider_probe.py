@@ -242,6 +242,127 @@ class ProviderProbeTests(unittest.TestCase):
         self.assertNotIn("secret-value", json.dumps(result, ensure_ascii=False))
         self.assertIn("[redacted]", result["error"]["message"])
 
+    def test_real_provider_probe_rejects_non_json_model_content(self) -> None:
+        provider_probe = self.load_probe_module()
+        FakeOpenAICompatibleHandler.response_status = 200
+        FakeOpenAICompatibleHandler.response_body = {
+            "choices": [
+                {
+                    "message": {
+                        "content": "plain text is not an accepted real-provider contract"
+                    }
+                }
+            ]
+        }
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenAICompatibleHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            exit_code, result = provider_probe.run_probe(
+                allow_network=True,
+                probe_text="hello probe",
+                env={
+                    "AI_COMPANION_LLM_PROVIDER": "doubao",
+                    "AI_COMPANION_DOUBAO_API_BASE": f"http://127.0.0.1:{server.server_port}/v1",
+                    "AI_COMPANION_DOUBAO_API_KEY": "secret-value",
+                    "AI_COMPANION_DOUBAO_MODEL": "probe-model",
+                },
+            )
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+            server.server_close()
+
+        self.assertEqual(4, exit_code)
+        self.assertEqual("failed", result["status"])
+        self.assertTrue(result["network_attempted"])
+        self.assertIn("valid JSON", result["error"]["message"])
+        self.assertNotIn("plain text is not an accepted real-provider contract", result.get("reply_preview", ""))
+
+    def test_real_provider_probe_rejects_missing_required_reply_fields(self) -> None:
+        provider_probe = self.load_probe_module()
+        FakeOpenAICompatibleHandler.response_status = 200
+        FakeOpenAICompatibleHandler.response_body = {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps({"text": "missing fields"})
+                    }
+                }
+            ]
+        }
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenAICompatibleHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            exit_code, result = provider_probe.run_probe(
+                allow_network=True,
+                probe_text="hello probe",
+                env={
+                    "AI_COMPANION_LLM_PROVIDER": "doubao",
+                    "AI_COMPANION_DOUBAO_API_BASE": f"http://127.0.0.1:{server.server_port}/v1",
+                    "AI_COMPANION_DOUBAO_API_KEY": "secret-value",
+                    "AI_COMPANION_DOUBAO_MODEL": "probe-model",
+                },
+            )
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+            server.server_close()
+
+        self.assertEqual(4, exit_code)
+        self.assertEqual("failed", result["status"])
+        self.assertIn("missing required reply fields", result["error"]["message"])
+        self.assertIn("tts_text", result["error"]["message"])
+        self.assertNotIn("secret-value", json.dumps(result, ensure_ascii=False))
+
+    def test_real_provider_probe_rejects_empty_or_non_string_reply_fields(self) -> None:
+        provider_probe = self.load_probe_module()
+        FakeOpenAICompatibleHandler.response_status = 200
+        FakeOpenAICompatibleHandler.response_body = {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "text": "",
+                                "tts_text": "probe ok",
+                                "display_text": "probe ok",
+                                "intent": "probe",
+                                "emotion": "neutral",
+                                "action": 123,
+                            }
+                        )
+                    }
+                }
+            ]
+        }
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenAICompatibleHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            exit_code, result = provider_probe.run_probe(
+                allow_network=True,
+                probe_text="hello probe",
+                env={
+                    "AI_COMPANION_LLM_PROVIDER": "doubao",
+                    "AI_COMPANION_DOUBAO_API_BASE": f"http://127.0.0.1:{server.server_port}/v1",
+                    "AI_COMPANION_DOUBAO_API_KEY": "secret-value",
+                    "AI_COMPANION_DOUBAO_MODEL": "probe-model",
+                },
+            )
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+            server.server_close()
+
+        self.assertEqual(4, exit_code)
+        self.assertEqual("failed", result["status"])
+        self.assertIn("invalid required reply fields", result["error"]["message"])
+        self.assertIn("text", result["error"]["message"])
+        self.assertIn("action", result["error"]["message"])
+        self.assertNotIn("secret-value", json.dumps(result, ensure_ascii=False))
+
     def test_probe_provider_script_passes_default_mock_config(self) -> None:
         completed = self.run_probe_script()
 

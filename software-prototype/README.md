@@ -114,6 +114,17 @@ Provider probe exit codes:
 
 Probe output is structured JSON and must not print secret values.
 
+Real LLM provider responses must return valid JSON content with these non-empty
+string fields:
+
+```text
+text, tts_text, display_text, intent, emotion, action
+```
+
+Malformed content, missing fields, empty fields, or non-string fields fail the
+probe and session call visibly instead of being normalized into a successful
+reply.
+
 Optional Doubao skeleton:
 
 ```powershell
