@@ -159,3 +159,7 @@ http://127.0.0.1:8787
 - Unsupported command types return `400 device_command_invalid`.
 - Command payloads reject missing required fields, unknown fields, unsafe enum values, and oversized TTS text.
 - Session-generated commands and manual `/device/commands` posts use the same validator.
+- Devices report supported command types with a `device.capabilities` event.
+- Unsupported reported capabilities return `400 device_capabilities_invalid`.
+- Sessions targeting a registered device only queue commands supported by that device and report skipped commands with `unsupported_by_device`.
+- `/device/commands/pending?device_id=<id>` supports device-specific polling.

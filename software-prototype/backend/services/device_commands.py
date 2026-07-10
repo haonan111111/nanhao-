@@ -27,6 +27,24 @@ class DeviceCommandValidationError(ValueError):
     """Raised when a command is unsafe or does not match the device schema."""
 
 
+class DeviceCapabilityValidationError(ValueError):
+    """Raised when a device reports unsupported command capabilities."""
+
+
+def validate_device_capabilities(raw_capabilities: Any) -> list[str]:
+    if not isinstance(raw_capabilities, list):
+        raise DeviceCapabilityValidationError("capabilities must be a list")
+    normalized = sorted({str(item).strip() for item in raw_capabilities if str(item).strip()})
+    unsupported = [item for item in normalized if item not in ALLOWED_COMMAND_TYPES]
+    if unsupported:
+        raise DeviceCapabilityValidationError(f"unsupported capabilities: {', '.join(unsupported)}")
+    return normalized
+
+
+def default_device_capabilities() -> list[str]:
+    return sorted(ALLOWED_COMMAND_TYPES)
+
+
 def _payload(command: dict[str, Any]) -> dict[str, Any]:
     payload = command.get("payload", {})
     if not isinstance(payload, dict):
@@ -180,3 +198,25 @@ def validate_device_command(command: dict[str, Any]) -> dict[str, Any]:
         normalized_payload = _validate_reminder_sync(payload)
 
     return {"type": command_type, "payload": normalized_payload}
+
+
+def filter_supported_device_commands(
+    commands: list[dict[str, Any]],
+    capabilities: list[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    supported_types = set(validate_device_capabilities(capabilities))
+    supported: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    for command in commands:
+        validated = validate_device_command(command)
+        command_type = validated["type"]
+        if command_type in supported_types:
+            supported.append(validated)
+        else:
+            skipped.append(
+                {
+                    "type": command_type,
+                    "reason": "unsupported_by_device",
+                }
+            )
+    return supported, skipped

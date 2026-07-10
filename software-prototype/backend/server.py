@@ -15,7 +15,13 @@ from urllib.parse import parse_qs, urlparse
 
 from services.asr import get_asr_provider
 from services.asr.mock import MockASRProvider
-from services.device_commands import DeviceCommandValidationError, validate_device_command
+from services.device_commands import (
+    DeviceCapabilityValidationError,
+    DeviceCommandValidationError,
+    default_device_capabilities,
+    validate_device_capabilities,
+    validate_device_command,
+)
 from services.dialogue import handle_session_message, make_request_id, utc_now
 from services.provider_status import build_provider_status
 
@@ -54,6 +60,13 @@ DEFAULT_STATE: dict[str, Any] = {
     "deviceEvents": [],
     "deviceCommands": [],
     "deviceCommandAcks": [],
+    "deviceCapabilities": {
+        "prototype-device": {
+            "device_id": "prototype-device",
+            "capabilities": default_device_capabilities(),
+            "reported_at": None,
+        }
+    },
 }
 
 
@@ -102,6 +115,72 @@ def optional_int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def ensure_device_capabilities(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    registry = state.get("deviceCapabilities")
+    if not isinstance(registry, dict):
+        registry = {}
+        state["deviceCapabilities"] = registry
+    if "prototype-device" not in registry:
+        registry["prototype-device"] = {
+            "device_id": "prototype-device",
+            "capabilities": default_device_capabilities(),
+            "reported_at": None,
+        }
+    return registry
+
+
+def update_device_capabilities(
+    state: dict[str, Any],
+    *,
+    device_id: str,
+    capabilities: list[str],
+    reported_at: str,
+) -> dict[str, Any]:
+    registry = ensure_device_capabilities(state)
+    record = {
+        "device_id": device_id,
+        "capabilities": capabilities,
+        "reported_at": reported_at,
+    }
+    registry[device_id] = record
+    return record
+
+
+def get_device_capabilities(state: dict[str, Any], device_id: str) -> list[str]:
+    registry = ensure_device_capabilities(state)
+    record = registry.get(device_id)
+    if not isinstance(record, dict):
+        return []
+    capabilities = record.get("capabilities", [])
+    return validate_device_capabilities(capabilities)
+
+
+def resolve_session_device(state: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    device = body.get("device", {})
+    if not isinstance(device, dict):
+        device = {}
+    device_id = str(device.get("id", "prototype-device")).strip() or "prototype-device"
+    if "capabilities" in device:
+        capabilities = validate_device_capabilities(device.get("capabilities"))
+        update_device_capabilities(
+            state,
+            device_id=device_id,
+            capabilities=capabilities,
+            reported_at=utc_now(),
+        )
+    else:
+        capabilities = get_device_capabilities(state, device_id)
+    return {"id": device_id, "capabilities": capabilities}
+
+
+def device_capabilities_error(exc: Exception) -> dict[str, Any]:
+    return {
+        "error": "device_capabilities_invalid",
+        "message": str(exc),
+        "allowed_types": default_device_capabilities(),
+    }
 
 
 def handle_asr_transcribe(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -169,6 +248,10 @@ def handle_voice_message(state: dict[str, Any], body: dict[str, Any]) -> tuple[i
     nickname = str(body.get("nickname", "user")).strip() or "user"
     persona = str(body.get("persona", "friend")).strip() or "friend"
     full_memory = bool(body.get("fullMemory", state.get("fullHistoryEnabled", False)))
+    try:
+        device = resolve_session_device(state, body)
+    except DeviceCapabilityValidationError as exc:
+        return 400, device_capabilities_error(exc)
 
     session_response = handle_session_message(
         state,
@@ -176,6 +259,8 @@ def handle_voice_message(state: dict[str, Any], body: dict[str, Any]) -> tuple[i
         nickname=nickname,
         persona=persona,
         full_memory=full_memory,
+        device_id=device["id"],
+        device_capabilities=device["capabilities"],
     )
     session_response.setdefault("debug", {})["input_text"] = text
 
@@ -201,13 +286,20 @@ def ensure_device_command_ids(state: dict[str, Any]) -> None:
         seen.add(command_id)
 
 
-def device_commands_pending_response(state: dict[str, Any], limit: int | None = None) -> dict[str, Any]:
+def device_commands_pending_response(
+    state: dict[str, Any],
+    limit: int | None = None,
+    device_id: str | None = None,
+) -> dict[str, Any]:
     ensure_device_command_ids(state)
     items = list(state.get("deviceCommands", []))
+    if device_id:
+        items = [item for item in items if item.get("device_id") == device_id]
     if limit is not None and limit > 0:
         items = items[:limit]
     return {
         "schema_version": "device.commands.pending.v1",
+        "device_id": device_id,
         "items": items,
         "count": len(items),
         "total_pending": len(state.get("deviceCommands", [])),
@@ -310,7 +402,9 @@ def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
             "device_events": len(state.get("deviceEvents", [])),
             "pending_device_commands": len(state.get("deviceCommands", [])),
             "device_command_acks": len(state.get("deviceCommandAcks", [])),
+            "known_devices": len(ensure_device_capabilities(state)),
         },
+        "device_capabilities": ensure_device_capabilities(state),
         "state": {
             "full_history_enabled": bool(state.get("fullHistoryEnabled", False)),
             "data_file_exists": STATE_FILE.exists(),
@@ -449,7 +543,8 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/device/commands/pending":
             query = parse_qs(parsed.query)
             limit = optional_int(query.get("limit", [None])[0])
-            json_response(self, device_commands_pending_response(state, limit=limit))
+            device_id = str(query.get("device_id", [""])[0]).strip() or None
+            json_response(self, device_commands_pending_response(state, limit=limit, device_id=device_id))
             return
 
         if parsed.path == "/device/commands":
@@ -480,13 +575,19 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 return
 
             try:
+                device = resolve_session_device(state, body)
                 response = handle_session_message(
                     state,
                     text=text,
                     nickname=nickname,
                     persona=persona,
                     full_memory=full_memory,
+                    device_id=device["id"],
+                    device_capabilities=device["capabilities"],
                 )
+            except DeviceCapabilityValidationError as exc:
+                json_response(self, device_capabilities_error(exc), status=400)
+                return
             except Exception as exc:
                 json_response(self, provider_runtime_error_payload("llm", provider_status, exc), status=503)
                 return
@@ -540,14 +641,42 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/device/events":
+            event_type = str(body.get("type", "unknown")).strip() or "unknown"
             event = {
                 "time": utc_now(),
-                "type": str(body.get("type", "unknown")),
+                "type": event_type,
                 "detail": str(body.get("detail", "")),
             }
+            device_capabilities = None
+            device_id = str(body.get("device_id", "")).strip()
+            if device_id:
+                event["device_id"] = device_id
+            if event_type == "device.capabilities":
+                if not device_id:
+                    json_response(
+                        self,
+                        {"error": "device_capabilities_invalid", "message": "device_id is required"},
+                        status=400,
+                    )
+                    return
+                try:
+                    capabilities = validate_device_capabilities(body.get("capabilities"))
+                except DeviceCapabilityValidationError as exc:
+                    json_response(self, device_capabilities_error(exc), status=400)
+                    return
+                event["capabilities"] = capabilities
+                device_capabilities = update_device_capabilities(
+                    state,
+                    device_id=device_id,
+                    capabilities=capabilities,
+                    reported_at=event["time"],
+                )
             state["deviceEvents"] = [event, *state.get("deviceEvents", [])][:100]
             save_state(state)
-            json_response(self, {"item": event, "items": state["deviceEvents"]})
+            payload = {"item": event, "items": state["deviceEvents"]}
+            if device_capabilities is not None:
+                payload["device_capabilities"] = device_capabilities
+            json_response(self, payload)
             return
 
         if parsed.path == "/device/commands/ack":
@@ -576,11 +705,30 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                     status=400,
                 )
                 return
+            device_id = str(body.get("device_id", "prototype-device")).strip() or "prototype-device"
+            try:
+                capabilities = get_device_capabilities(state, device_id)
+            except DeviceCapabilityValidationError as exc:
+                json_response(self, device_capabilities_error(exc), status=400)
+                return
+            if validated["type"] not in set(capabilities):
+                json_response(
+                    self,
+                    {
+                        "error": "device_command_unsupported_by_device",
+                        "message": f"{device_id} does not support command type: {validated['type']}",
+                        "device_id": device_id,
+                        "capabilities": capabilities,
+                    },
+                    status=400,
+                )
+                return
             request_id = make_request_id("cmd")
             command = {
                 "time": utc_now(),
                 "request_id": request_id,
                 "command_id": f"{request_id}-cmd-1",
+                "device_id": device_id,
                 **validated,
             }
             state["deviceCommands"] = [command, *state.get("deviceCommands", [])][:100]

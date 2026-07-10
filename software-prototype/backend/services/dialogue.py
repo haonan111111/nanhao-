@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from itertools import count
 from typing import Any
 
-from services.device_commands import validate_device_command
+from services.device_commands import filter_supported_device_commands, validate_device_command
 from services.providers import get_llm_provider
 from services.providers.mock import MockLLMProvider
 from services.tts import get_tts_provider
@@ -105,13 +105,18 @@ def queue_device_commands(
     state: dict[str, Any],
     request_id: str,
     commands: list[dict[str, Any]],
-) -> None:
+    *,
+    device_id: str,
+    capabilities: list[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    supported_commands, skipped_commands = filter_supported_device_commands(commands, capabilities)
     queued: list[dict[str, Any]] = []
-    for index, command in enumerate(commands, start=1):
+    for index, command in enumerate(supported_commands, start=1):
         validated = validate_device_command(command)
         validated["command_id"] = str(command.get("command_id", "")).strip() or f"{request_id}-cmd-{index}"
-        queued.append({"time": utc_now(), "request_id": request_id, **validated})
+        queued.append({"time": utc_now(), "request_id": request_id, "device_id": device_id, **validated})
     state["deviceCommands"] = [*queued, *state.get("deviceCommands", [])][:100]
+    return queued, skipped_commands
 
 
 def build_session_response(
@@ -126,6 +131,8 @@ def build_session_response(
     memory_ops: list[dict[str, Any]],
     tool_calls: list[dict[str, Any]],
     device_commands: list[dict[str, Any]],
+    skipped_device_commands: list[dict[str, Any]],
+    device: dict[str, Any],
     state: dict[str, Any],
 ) -> dict[str, Any]:
     return {
@@ -143,6 +150,8 @@ def build_session_response(
         "memory_ops": memory_ops,
         "tool_calls": tool_calls,
         "device_commands": device_commands,
+        "skipped_device_commands": skipped_device_commands,
+        "device": device,
         "state": {
             "summary_memory": state.get("summaryMemory", []),
             "full_history_enabled": bool(state.get("fullHistoryEnabled", False)),
@@ -166,6 +175,8 @@ def handle_session_message(
     nickname: str,
     persona: str,
     full_memory: bool,
+    device_id: str,
+    device_capabilities: list[str],
 ) -> dict[str, Any]:
     request_id = make_request_id()
     provider = get_llm_provider()
@@ -260,8 +271,14 @@ def handle_session_message(
             }
         )
 
-    device_commands = build_device_commands(reply, state.get("reminders", []), audio)
-    queue_device_commands(state, request_id, device_commands)
+    candidate_device_commands = build_device_commands(reply, state.get("reminders", []), audio)
+    device_commands, skipped_device_commands = queue_device_commands(
+        state,
+        request_id,
+        candidate_device_commands,
+        device_id=device_id,
+        capabilities=device_capabilities,
+    )
 
     return build_session_response(
         request_id=request_id,
@@ -274,5 +291,7 @@ def handle_session_message(
         memory_ops=memory_ops,
         tool_calls=tool_calls,
         device_commands=device_commands,
+        skipped_device_commands=skipped_device_commands,
+        device={"id": device_id, "capabilities": device_capabilities},
         state=state,
     )

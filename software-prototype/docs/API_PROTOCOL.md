@@ -342,6 +342,7 @@ User message in, structured companion response out.
   "tool_calls": [],
   "device_commands": [
     {
+      "device_id": "prototype-device",
       "type": "avatar_state",
       "payload": {
         "state": "speaking",
@@ -350,6 +351,7 @@ User message in, structured companion response out.
       }
     },
     {
+      "device_id": "prototype-device",
       "type": "audio_tts",
       "payload": {
         "text": "主人，怎么才回来呀。我刚刚还在等你。",
@@ -363,6 +365,11 @@ User message in, structured companion response out.
       }
     }
   ],
+  "skipped_device_commands": [],
+  "device": {
+    "id": "prototype-device",
+    "capabilities": ["audio_tts", "avatar_state", "reminder_sync"]
+  },
   "state": {
     "summary_memory": [],
     "full_history_enabled": true,
@@ -390,8 +397,37 @@ User message in, structured companion response out.
 - `tool_calls`: tool actions produced by the message, such as reminder creation.
 - `device_commands`: hardware-facing commands. The frontend simulator and real
   hardware adapter should consume this list instead of parsing natural language.
+- `skipped_device_commands`: commands that were valid but not queued because
+  the selected device did not report support for that command type.
+- `device`: selected hardware target and the capabilities used for filtering.
 - `state`: current backend state needed by UI.
 - `debug`: implementation diagnostics. Do not depend on it for product behavior.
+
+## Device Capability Negotiation
+
+Devices should report supported command types before product sessions target
+them:
+
+```json
+POST /device/events
+{
+  "type": "device.capabilities",
+  "device_id": "prototype-device",
+  "capabilities": ["avatar_state", "audio_tts", "reminder_sync"]
+}
+```
+
+Rules:
+
+- `capabilities` must be a list of allowed device command types.
+- Unsupported capabilities return `400 device_capabilities_invalid`.
+- `prototype-device` has all current prototype capabilities by default.
+- Session requests may select a target with `device.id`.
+- If a selected device does not support a generated command, the command is not
+  queued and appears in `skipped_device_commands` with reason
+  `unsupported_by_device`.
+- `GET /device/commands/pending?device_id=<id>` returns pending commands for a
+  single device.
 
 ## Device Command Types
 
@@ -485,6 +521,7 @@ Optional query:
 
 ```text
 limit=20
+device_id=prototype-device
 ```
 
 Response:

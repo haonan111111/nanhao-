@@ -201,6 +201,77 @@ class DeviceCommandApiTests(unittest.TestCase):
         self.assertIn("text", audio_payload)
         self.assertLessEqual(len(audio_payload["text"]), 500)
 
+    def test_device_capabilities_event_registers_supported_commands(self) -> None:
+        status, data = self.request_json(
+            "/device/events",
+            method="POST",
+            payload={
+                "type": "device.capabilities",
+                "device_id": "limited-device",
+                "capabilities": ["avatar_state"],
+                "detail": "limited hologram sample",
+            },
+        )
+
+        self.assertEqual(200, status)
+        self.assertEqual("limited-device", data["device_capabilities"]["device_id"])
+        self.assertEqual(["avatar_state"], data["device_capabilities"]["capabilities"])
+
+    def test_device_capabilities_event_rejects_unknown_command_types(self) -> None:
+        status, data = self.request_json(
+            "/device/events",
+            method="POST",
+            payload={
+                "type": "device.capabilities",
+                "device_id": "unsafe-device",
+                "capabilities": ["avatar_state", "shell_exec"],
+            },
+        )
+
+        self.assertEqual(400, status)
+        self.assertEqual("device_capabilities_invalid", data["error"])
+        self.assertIn("unsupported capabilities", data["message"])
+        self.assertIn("shell_exec", data["message"])
+
+    def test_session_only_queues_commands_supported_by_registered_device(self) -> None:
+        status, _ = self.request_json(
+            "/device/events",
+            method="POST",
+            payload={
+                "type": "device.capabilities",
+                "device_id": "avatar-only-device",
+                "capabilities": ["avatar_state"],
+            },
+        )
+        self.assertEqual(200, status)
+
+        status, data = self.request_json(
+            "/session/voice-message",
+            method="POST",
+            payload={
+                "text": "hello device",
+                "language": "en-US",
+                "audio_format": "mock",
+                "nickname": "tester",
+                "persona": "friend",
+                "fullMemory": False,
+                "device": {"id": "avatar-only-device"},
+            },
+        )
+
+        self.assertEqual(200, status)
+        session = data["session"]
+        self.assertEqual(["avatar_state"], [command["type"] for command in session["device_commands"]])
+        self.assertEqual("avatar-only-device", session["device"]["id"])
+        self.assertEqual(["avatar_state"], session["device"]["capabilities"])
+        self.assertEqual(["audio_tts"], [item["type"] for item in session["skipped_device_commands"]])
+        self.assertEqual("unsupported_by_device", session["skipped_device_commands"][0]["reason"])
+
+        status, pending = self.request_json("/device/commands/pending?device_id=avatar-only-device")
+        self.assertEqual(200, status)
+        self.assertEqual(["avatar_state"], [command["type"] for command in pending["items"]])
+        self.assertTrue(all(command["device_id"] == "avatar-only-device" for command in pending["items"]))
+
 
 if __name__ == "__main__":
     unittest.main()
