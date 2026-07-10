@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,13 +16,16 @@ from urllib.parse import parse_qs, urlparse
 from services.asr import get_asr_provider
 from services.asr.mock import MockASRProvider
 from services.device_commands import (
+    DEFAULT_COMMAND_TTL_MS,
+    DEFAULT_MAX_ATTEMPTS,
     DeviceCapabilityValidationError,
     DeviceCommandValidationError,
     default_device_capabilities,
     validate_device_capabilities,
     validate_device_command,
+    validate_execution_options,
 )
-from services.dialogue import handle_session_message, make_request_id, utc_now
+from services.dialogue import handle_session_message, make_request_id, utc_after_ms, utc_now
 from services.provider_status import build_provider_status
 
 
@@ -60,6 +63,7 @@ DEFAULT_STATE: dict[str, Any] = {
     "deviceEvents": [],
     "deviceCommands": [],
     "deviceCommandAcks": [],
+    "deviceCommandDrops": [],
     "deviceCapabilities": {
         "prototype-device": {
             "device_id": "prototype-device",
@@ -275,15 +279,136 @@ def handle_voice_message(state: dict[str, Any], body: dict[str, Any]) -> tuple[i
     }
 
 
-def ensure_device_command_ids(state: dict[str, Any]) -> None:
+def parse_utc_datetime(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def add_ms(value: datetime, ttl_ms: int) -> str:
+    return (value + timedelta(milliseconds=ttl_ms)).isoformat()
+
+
+def safe_non_negative_int(value: Any, default: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return default
+    return value
+
+
+def ensure_device_command_metadata(state: dict[str, Any]) -> None:
     seen: set[str] = set()
     for index, command in enumerate(state.get("deviceCommands", []), start=1):
+        if not isinstance(command, dict):
+            continue
         command_id = str(command.get("command_id", "")).strip()
         if not command_id or command_id in seen:
             request_id = str(command.get("request_id", make_request_id("cmd")))
             command_id = f"{request_id}-cmd-{index}"
             command["command_id"] = command_id
         seen.add(command_id)
+        created_at = parse_utc_datetime(command.get("time")) or datetime.now(timezone.utc)
+        if "time" not in command:
+            command["time"] = created_at.isoformat()
+        ttl_ms = safe_non_negative_int(command.get("ttl_ms"), DEFAULT_COMMAND_TTL_MS)
+        if ttl_ms <= 0:
+            ttl_ms = DEFAULT_COMMAND_TTL_MS
+        command["ttl_ms"] = ttl_ms
+        command["max_attempts"] = max(1, safe_non_negative_int(command.get("max_attempts"), DEFAULT_MAX_ATTEMPTS))
+        command["attempt_count"] = safe_non_negative_int(command.get("attempt_count"), 0)
+        if not parse_utc_datetime(command.get("expires_at")):
+            command["expires_at"] = add_ms(created_at, ttl_ms)
+        if "last_delivered_at" not in command:
+            command["last_delivered_at"] = None
+
+
+def drop_undeliverable_device_commands(state: dict[str, Any]) -> list[dict[str, str]]:
+    ensure_device_command_metadata(state)
+    now = datetime.now(timezone.utc)
+    active: list[dict[str, Any]] = []
+    dropped: list[dict[str, str]] = []
+    drop_records: list[dict[str, Any]] = []
+
+    for command in state.get("deviceCommands", []):
+        if not isinstance(command, dict):
+            continue
+        reason = None
+        expires_at = parse_utc_datetime(command.get("expires_at"))
+        if expires_at is not None and expires_at <= now:
+            reason = "expired"
+        elif command.get("attempt_count", 0) >= command.get("max_attempts", DEFAULT_MAX_ATTEMPTS):
+            reason = "max_attempts_exceeded"
+
+        if reason:
+            command_id = str(command.get("command_id", "")).strip()
+            dropped.append({"command_id": command_id, "reason": reason})
+            drop_records.append(
+                {
+                    "time": utc_now(),
+                    "command_id": command_id,
+                    "device_id": command.get("device_id"),
+                    "type": command.get("type"),
+                    "reason": reason,
+                }
+            )
+            continue
+        active.append(command)
+
+    if len(active) != len(state.get("deviceCommands", [])):
+        state["deviceCommands"] = active
+    if drop_records:
+        state["deviceCommandDrops"] = [*drop_records, *state.get("deviceCommandDrops", [])][:100]
+    return dropped
+
+
+def find_pending_device_command(state: dict[str, Any], command_id: str | None) -> dict[str, Any] | None:
+    if not command_id:
+        return None
+    ensure_device_command_metadata(state)
+    for command in state.get("deviceCommands", []):
+        if isinstance(command, dict) and command.get("command_id") == command_id:
+            return command
+    return None
+
+
+def build_queued_device_command(
+    *,
+    request_id: str,
+    device_id: str,
+    validated: dict[str, Any],
+    execution: dict[str, Any],
+) -> dict[str, Any]:
+    ttl_ms = execution["ttl_ms"]
+    return {
+        "time": utc_now(),
+        "request_id": request_id,
+        "command_id": execution["command_id"] or f"{request_id}-cmd-1",
+        "device_id": device_id,
+        "ttl_ms": ttl_ms,
+        "expires_at": utc_after_ms(ttl_ms),
+        "attempt_count": 0,
+        "max_attempts": execution["max_attempts"],
+        "last_delivered_at": None,
+        **validated,
+    }
+
+
+def pending_command_matches(
+    existing: dict[str, Any],
+    *,
+    device_id: str,
+    validated: dict[str, Any],
+) -> bool:
+    return (
+        existing.get("device_id") == device_id
+        and existing.get("type") == validated.get("type")
+        and existing.get("payload") == validated.get("payload")
+    )
 
 
 def device_commands_pending_response(
@@ -291,18 +416,23 @@ def device_commands_pending_response(
     limit: int | None = None,
     device_id: str | None = None,
 ) -> dict[str, Any]:
-    ensure_device_command_ids(state)
+    dropped = drop_undeliverable_device_commands(state)
     items = list(state.get("deviceCommands", []))
     if device_id:
         items = [item for item in items if item.get("device_id") == device_id]
     if limit is not None and limit > 0:
         items = items[:limit]
+    delivered_at = utc_now()
+    for item in items:
+        item["attempt_count"] = safe_non_negative_int(item.get("attempt_count"), 0) + 1
+        item["last_delivered_at"] = delivered_at
     return {
         "schema_version": "device.commands.pending.v1",
         "device_id": device_id,
         "items": items,
         "count": len(items),
         "total_pending": len(state.get("deviceCommands", [])),
+        "dropped": dropped,
     }
 
 
@@ -315,20 +445,43 @@ def ack_device_commands(state: dict[str, Any], body: dict[str, Any]) -> tuple[in
     if not command_ids:
         return 400, {"error": "command_ids is required"}
 
-    ensure_device_command_ids(state)
-    requested = set(command_ids)
+    ensure_device_command_metadata(state)
+    device_id = str(body.get("device_id", "unknown")).strip() or "unknown"
     pending = list(state.get("deviceCommands", []))
-    acked = [command for command in pending if command.get("command_id") in requested]
-    state["deviceCommands"] = [command for command in pending if command.get("command_id") not in requested]
+    pending_by_id = {
+        command.get("command_id"): command
+        for command in pending
+        if isinstance(command, dict) and command.get("command_id")
+    }
+
+    acked: list[dict[str, Any]] = []
+    missing: list[str] = []
+    rejected: list[dict[str, str]] = []
+    for command_id in command_ids:
+        command = pending_by_id.get(command_id)
+        if command is None:
+            missing.append(command_id)
+            continue
+        command_device_id = str(command.get("device_id", "unknown")).strip() or "unknown"
+        if command_device_id != device_id:
+            rejected.append(
+                {
+                    "command_id": command_id,
+                    "reason": "device_mismatch",
+                    "device_id": command_device_id,
+                }
+            )
+            continue
+        acked.append(command)
 
     acked_ids = {command.get("command_id") for command in acked}
-    missing = [command_id for command_id in command_ids if command_id not in acked_ids]
-    device_id = str(body.get("device_id", "unknown")).strip() or "unknown"
+    state["deviceCommands"] = [command for command in pending if command.get("command_id") not in acked_ids]
     ack_record = {
         "time": utc_now(),
         "device_id": device_id,
         "command_ids": [command["command_id"] for command in acked],
         "missing": missing,
+        "rejected": rejected,
     }
     state["deviceCommandAcks"] = [ack_record, *state.get("deviceCommandAcks", [])][:100]
 
@@ -336,6 +489,7 @@ def ack_device_commands(state: dict[str, Any], body: dict[str, Any]) -> tuple[in
         "schema_version": "device.commands.ack.v1",
         "acked": acked,
         "missing": missing,
+        "rejected": rejected,
         "pending_count": len(state.get("deviceCommands", [])),
         "ack": ack_record,
     }
@@ -402,6 +556,7 @@ def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
             "device_events": len(state.get("deviceEvents", [])),
             "pending_device_commands": len(state.get("deviceCommands", [])),
             "device_command_acks": len(state.get("deviceCommandAcks", [])),
+            "device_command_drops": len(state.get("deviceCommandDrops", [])),
             "known_devices": len(ensure_device_capabilities(state)),
         },
         "device_capabilities": ensure_device_capabilities(state),
@@ -544,7 +699,9 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
             query = parse_qs(parsed.query)
             limit = optional_int(query.get("limit", [None])[0])
             device_id = str(query.get("device_id", [""])[0]).strip() or None
-            json_response(self, device_commands_pending_response(state, limit=limit, device_id=device_id))
+            response = device_commands_pending_response(state, limit=limit, device_id=device_id)
+            save_state(state)
+            json_response(self, response)
             return
 
         if parsed.path == "/device/commands":
@@ -694,6 +851,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 return
             try:
                 validated = validate_device_command({"type": command_type, "payload": payload})
+                execution = validate_execution_options(body)
             except DeviceCommandValidationError as exc:
                 json_response(
                     self,
@@ -723,14 +881,29 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                     status=400,
                 )
                 return
+            drop_undeliverable_device_commands(state)
+            existing = find_pending_device_command(state, execution["command_id"])
+            if existing is not None:
+                if not pending_command_matches(existing, device_id=device_id, validated=validated):
+                    json_response(
+                        self,
+                        {
+                            "error": "device_command_id_conflict",
+                            "message": f"command_id already exists: {execution['command_id']}",
+                            "command_id": execution["command_id"],
+                        },
+                        status=409,
+                    )
+                    return
+                json_response(self, {"item": existing, "items": state["deviceCommands"]})
+                return
             request_id = make_request_id("cmd")
-            command = {
-                "time": utc_now(),
-                "request_id": request_id,
-                "command_id": f"{request_id}-cmd-1",
-                "device_id": device_id,
-                **validated,
-            }
+            command = build_queued_device_command(
+                request_id=request_id,
+                device_id=device_id,
+                validated=validated,
+                execution=execution,
+            )
             state["deviceCommands"] = [command, *state.get("deviceCommands", [])][:100]
             save_state(state)
             json_response(self, {"item": command, "items": state["deviceCommands"]})

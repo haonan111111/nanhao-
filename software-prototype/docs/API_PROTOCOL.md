@@ -342,7 +342,15 @@ User message in, structured companion response out.
   "tool_calls": [],
   "device_commands": [
     {
+      "time": "2026-07-09T00:00:00+00:00",
+      "request_id": "msg-1720000000000",
+      "command_id": "msg-1720000000000-cmd-1",
       "device_id": "prototype-device",
+      "ttl_ms": 60000,
+      "expires_at": "2026-07-09T00:01:00+00:00",
+      "attempt_count": 0,
+      "max_attempts": 3,
+      "last_delivered_at": null,
       "type": "avatar_state",
       "payload": {
         "state": "speaking",
@@ -351,7 +359,15 @@ User message in, structured companion response out.
       }
     },
     {
+      "time": "2026-07-09T00:00:00+00:00",
+      "request_id": "msg-1720000000000",
+      "command_id": "msg-1720000000000-cmd-2",
       "device_id": "prototype-device",
+      "ttl_ms": 60000,
+      "expires_at": "2026-07-09T00:01:00+00:00",
+      "attempt_count": 0,
+      "max_attempts": 3,
+      "last_delivered_at": null,
       "type": "audio_tts",
       "payload": {
         "text": "主人，怎么才回来呀。我刚刚还在等你。",
@@ -515,6 +531,30 @@ Hardware adapters should poll pending commands and acknowledge commands after
 execution. This prevents repeated playback while keeping commands recoverable if
 the device disconnects before execution.
 
+### Execution Safety Rules
+
+- Every queued command has a stable `command_id`.
+- Manual `/device/commands` requests may provide `command_id` for idempotency.
+  Repeating the same pending command ID returns the existing queued item instead
+  of enqueueing a duplicate. Reusing the same ID for different command content
+  returns `409 device_command_id_conflict`.
+- Commands include `ttl_ms`, `expires_at`, `attempt_count`, `max_attempts`, and
+  `last_delivered_at`.
+- Default TTL is `60000` ms. Manual commands may set `ttl_ms` from `1` to
+  `300000`.
+- Default max attempts is `3`. Manual commands may set `max_attempts` from `1`
+  to `10`.
+- `GET /device/commands/pending` increments `attempt_count` and updates
+  `last_delivered_at` only for commands returned in that response.
+- Expired commands and commands that already reached `max_attempts` are removed
+  from pending and returned in the response `dropped` list. Hardware adapters
+  must not execute dropped commands.
+- Devices should always poll with `device_id` so they only receive their own
+  commands.
+- A device should acknowledge only after local execution succeeds.
+- Ack is device-bound: a device cannot acknowledge another device's command.
+  Wrong-device command IDs appear in `rejected` and remain pending.
+
 ### GET /device/commands/pending
 
 Optional query:
@@ -534,6 +574,12 @@ Response:
       "time": "2026-07-09T00:00:00+00:00",
       "request_id": "msg-1720000000000",
       "command_id": "msg-1720000000000-cmd-1",
+      "device_id": "prototype-device",
+      "ttl_ms": 60000,
+      "expires_at": "2026-07-09T00:01:00+00:00",
+      "attempt_count": 1,
+      "max_attempts": 3,
+      "last_delivered_at": "2026-07-09T00:00:05+00:00",
       "type": "avatar_state",
       "payload": {
         "state": "speaking",
@@ -543,7 +589,8 @@ Response:
     }
   ],
   "count": 1,
-  "total_pending": 1
+  "total_pending": 1,
+  "dropped": []
 }
 ```
 
@@ -565,21 +612,23 @@ Response:
   "schema_version": "device.commands.ack.v1",
   "acked": [],
   "missing": [],
+  "rejected": [],
   "pending_count": 0,
   "ack": {
     "time": "2026-07-09T00:00:00+00:00",
     "device_id": "prototype-device",
     "command_ids": ["msg-1720000000000-cmd-1"],
-    "missing": []
+    "missing": [],
+    "rejected": []
   }
 }
 ```
 
 Rules:
 
-- Every queued command has a stable `command_id`.
-- A device should acknowledge only after local execution succeeds.
 - Missing command IDs are reported in `missing` and do not fail the whole ack.
+- Command IDs that exist but belong to another device are reported in
+  `rejected` with reason `device_mismatch` and do not fail the whole ack.
 
 ### Mock Device Runner
 
@@ -587,7 +636,7 @@ For local software validation, `backend/tools/mock_device_runner.py` simulates
 one hardware polling cycle:
 
 ```text
-GET /device/commands/pending -> simulated execution -> POST /device/events -> POST /device/commands/ack
+GET /device/commands/pending?device_id=<id> -> simulated execution -> POST /device/events -> POST /device/commands/ack
 ```
 
 This runner is only a protocol validator. Real hardware adapters should replace

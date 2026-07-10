@@ -8,6 +8,10 @@ from typing import Any
 
 MAX_TTS_TEXT_LENGTH = 500
 MAX_REMINDER_ITEMS = 50
+DEFAULT_COMMAND_TTL_MS = 60000
+MAX_COMMAND_TTL_MS = 300000
+DEFAULT_MAX_ATTEMPTS = 3
+MAX_COMMAND_ATTEMPTS = 10
 ALLOWED_COMMAND_TYPES = {"avatar_state", "audio_tts", "reminder_sync"}
 ALLOWED_AVATAR_STATES = {"idle", "listening", "thinking", "speaking", "sleeping", "offline", "error"}
 ALLOWED_EMOTIONS = {"neutral", "friendly", "surprised", "calm", "focused", "happy"}
@@ -29,6 +33,56 @@ class DeviceCommandValidationError(ValueError):
 
 class DeviceCapabilityValidationError(ValueError):
     """Raised when a device reports unsupported command capabilities."""
+
+
+def _optional_positive_int(
+    raw_value: Any,
+    *,
+    field: str,
+    default: int,
+    minimum: int,
+    maximum: int,
+) -> int:
+    if raw_value is None or raw_value == "":
+        return default
+    if isinstance(raw_value, bool) or not isinstance(raw_value, int):
+        raise DeviceCommandValidationError(f"{field} must be an integer")
+    if raw_value < minimum or raw_value > maximum:
+        raise DeviceCommandValidationError(f"{field} must be between {minimum} and {maximum}")
+    return raw_value
+
+
+def optional_command_id(raw_value: Any) -> str | None:
+    if raw_value is None:
+        return None
+    if not isinstance(raw_value, str):
+        raise DeviceCommandValidationError("command_id must be a string")
+    command_id = raw_value.strip()
+    if not command_id:
+        raise DeviceCommandValidationError("command_id must be a non-empty string")
+    if len(command_id) > 160:
+        raise DeviceCommandValidationError("command_id exceeds 160 characters")
+    return command_id
+
+
+def validate_execution_options(command: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "command_id": optional_command_id(command.get("command_id")),
+        "ttl_ms": _optional_positive_int(
+            command.get("ttl_ms"),
+            field="ttl_ms",
+            default=DEFAULT_COMMAND_TTL_MS,
+            minimum=1,
+            maximum=MAX_COMMAND_TTL_MS,
+        ),
+        "max_attempts": _optional_positive_int(
+            command.get("max_attempts"),
+            field="max_attempts",
+            default=DEFAULT_MAX_ATTEMPTS,
+            minimum=1,
+            maximum=MAX_COMMAND_ATTEMPTS,
+        ),
+    }
 
 
 def validate_device_capabilities(raw_capabilities: Any) -> list[str]:

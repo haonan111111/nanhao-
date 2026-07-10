@@ -18,13 +18,16 @@ class FakeDeviceClient:
     def __init__(self, commands: list[dict[str, object]]) -> None:
         self.commands = commands
         self.requested_limit: int | None = None
+        self.requested_device_id: str | None = None
         self.events: list[dict[str, str]] = []
         self.ack_requests: list[dict[str, object]] = []
 
-    def get_pending(self, *, limit: int) -> dict[str, object]:
+    def get_pending(self, *, device_id: str, limit: int) -> dict[str, object]:
         self.requested_limit = limit
+        self.requested_device_id = device_id
         return {
             "schema_version": "device.commands.pending.v1",
+            "device_id": device_id,
             "items": self.commands[:limit],
         }
 
@@ -58,6 +61,7 @@ class MockDeviceRunnerTests(unittest.TestCase):
         result = run_once(client, device_id="prototype-device", limit=10)
 
         self.assertEqual(10, client.requested_limit)
+        self.assertEqual("prototype-device", client.requested_device_id)
         self.assertEqual(2, result["polled"])
         self.assertEqual(2, result["executed"])
         self.assertEqual(0, result["failed"])

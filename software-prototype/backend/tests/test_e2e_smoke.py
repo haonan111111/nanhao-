@@ -29,6 +29,7 @@ class FakeSmokeClient:
         self.deleted = False
         self.voice_payloads: list[dict[str, object]] = []
         self.ack_requests: list[dict[str, object]] = []
+        self.pending_requests: list[dict[str, object]] = []
 
     def delete_commands(self) -> dict[str, object]:
         self.deleted = True
@@ -57,9 +58,11 @@ class FakeSmokeClient:
             },
         }
 
-    def get_pending(self, *, limit: int) -> dict[str, object]:
+    def get_pending(self, *, device_id: str, limit: int) -> dict[str, object]:
+        self.pending_requests.append({"device_id": device_id, "limit": limit})
         return {
             "schema_version": "device.commands.pending.v1",
+            "device_id": device_id,
             "items": self.commands[:limit],
             "count": min(len(self.commands), limit),
             "total_pending": len(self.commands),
@@ -110,6 +113,14 @@ class E2ESmokeTests(unittest.TestCase):
         self.assertEqual(
             [{"command_ids": ["msg-voice-cmd-1", "msg-voice-cmd-2"], "device_id": "prototype-device"}],
             client.ack_requests,
+        )
+        self.assertEqual(
+            [
+                {"device_id": "prototype-device", "limit": 20},
+                {"device_id": "prototype-device", "limit": 20},
+                {"device_id": "prototype-device", "limit": 20},
+            ],
+            client.pending_requests,
         )
 
     def test_run_smoke_fails_when_voice_message_does_not_queue_commands(self) -> None:

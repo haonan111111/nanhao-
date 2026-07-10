@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -271,6 +272,150 @@ class DeviceCommandApiTests(unittest.TestCase):
         self.assertEqual(200, status)
         self.assertEqual(["avatar_state"], [command["type"] for command in pending["items"]])
         self.assertTrue(all(command["device_id"] == "avatar-only-device" for command in pending["items"]))
+
+    def test_pending_does_not_return_expired_commands(self) -> None:
+        status, created = self.request_json(
+            "/device/commands",
+            method="POST",
+            payload={
+                "type": "avatar_state",
+                "ttl_ms": 1,
+                "payload": {"state": "speaking", "emotion": "friendly", "action": "idle_talk"},
+            },
+        )
+        self.assertEqual(200, status)
+        self.assertIn("expires_at", created["item"])
+
+        time.sleep(0.02)
+        status, pending = self.request_json("/device/commands/pending?device_id=prototype-device")
+
+        self.assertEqual(200, status)
+        self.assertEqual([], pending["items"])
+        self.assertEqual(0, pending["count"])
+        self.assertEqual(
+            [{"command_id": created["item"]["command_id"], "reason": "expired"}],
+            pending["dropped"],
+        )
+
+    def test_pending_delivery_increments_attempts_and_stops_at_max_attempts(self) -> None:
+        status, created = self.request_json(
+            "/device/commands",
+            method="POST",
+            payload={
+                "type": "avatar_state",
+                "max_attempts": 2,
+                "payload": {"state": "speaking", "emotion": "friendly", "action": "idle_talk"},
+            },
+        )
+        self.assertEqual(200, status)
+        command_id = created["item"]["command_id"]
+
+        status, first_pending = self.request_json("/device/commands/pending?device_id=prototype-device&limit=1")
+        self.assertEqual(200, status)
+        self.assertEqual(command_id, first_pending["items"][0]["command_id"])
+        self.assertEqual(1, first_pending["items"][0]["attempt_count"])
+        self.assertEqual(2, first_pending["items"][0]["max_attempts"])
+
+        status, second_pending = self.request_json("/device/commands/pending?device_id=prototype-device&limit=1")
+        self.assertEqual(200, status)
+        self.assertEqual(command_id, second_pending["items"][0]["command_id"])
+        self.assertEqual(2, second_pending["items"][0]["attempt_count"])
+
+        status, third_pending = self.request_json("/device/commands/pending?device_id=prototype-device&limit=1")
+        self.assertEqual(200, status)
+        self.assertEqual([], third_pending["items"])
+        self.assertEqual(
+            [{"command_id": command_id, "reason": "max_attempts_exceeded"}],
+            third_pending["dropped"],
+        )
+
+    def test_ack_rejects_command_for_different_device(self) -> None:
+        status, _ = self.request_json(
+            "/device/events",
+            method="POST",
+            payload={
+                "type": "device.capabilities",
+                "device_id": "other-device",
+                "capabilities": ["avatar_state"],
+            },
+        )
+        self.assertEqual(200, status)
+        status, created = self.request_json(
+            "/device/commands",
+            method="POST",
+            payload={
+                "device_id": "other-device",
+                "type": "avatar_state",
+                "payload": {"state": "speaking", "emotion": "friendly", "action": "idle_talk"},
+            },
+        )
+        self.assertEqual(200, status)
+        command_id = created["item"]["command_id"]
+
+        status, acked = self.request_json(
+            "/device/commands/ack",
+            method="POST",
+            payload={"command_ids": [command_id], "device_id": "prototype-device"},
+        )
+
+        self.assertEqual(200, status)
+        self.assertEqual([], acked["acked"])
+        self.assertEqual([], acked["missing"])
+        self.assertEqual(
+            [{"command_id": command_id, "reason": "device_mismatch", "device_id": "other-device"}],
+            acked["rejected"],
+        )
+
+        status, pending = self.request_json("/device/commands/pending?device_id=other-device")
+        self.assertEqual(200, status)
+        self.assertIn(command_id, [item["command_id"] for item in pending["items"]])
+
+    def test_manual_command_uses_idempotent_command_id(self) -> None:
+        payload = {
+            "command_id": "manual-idempotent-1",
+            "type": "avatar_state",
+            "payload": {"state": "speaking", "emotion": "friendly", "action": "idle_talk"},
+        }
+
+        first_status, first = self.request_json("/device/commands", method="POST", payload=payload)
+        second_status, second = self.request_json("/device/commands", method="POST", payload=payload)
+
+        self.assertEqual(200, first_status)
+        self.assertEqual(200, second_status)
+        self.assertEqual("manual-idempotent-1", first["item"]["command_id"])
+        self.assertEqual(first["item"], second["item"])
+
+        status, pending = self.request_json("/device/commands/pending?device_id=prototype-device")
+        self.assertEqual(200, status)
+        self.assertEqual(["manual-idempotent-1"], [item["command_id"] for item in pending["items"]])
+
+    def test_manual_idempotent_retry_requeues_after_existing_command_expires(self) -> None:
+        payload = {
+            "command_id": "manual-requeue-after-expiry",
+            "type": "avatar_state",
+            "payload": {"state": "speaking", "emotion": "friendly", "action": "idle_talk"},
+        }
+        first_status, first = self.request_json(
+            "/device/commands",
+            method="POST",
+            payload={**payload, "ttl_ms": 1},
+        )
+        self.assertEqual(200, first_status)
+
+        time.sleep(0.02)
+        second_status, second = self.request_json(
+            "/device/commands",
+            method="POST",
+            payload=payload,
+        )
+
+        self.assertEqual(200, second_status)
+        self.assertEqual("manual-requeue-after-expiry", second["item"]["command_id"])
+        self.assertNotEqual(first["item"]["expires_at"], second["item"]["expires_at"])
+
+        status, pending = self.request_json("/device/commands/pending?device_id=prototype-device")
+        self.assertEqual(200, status)
+        self.assertEqual(["manual-requeue-after-expiry"], [item["command_id"] for item in pending["items"]])
 
 
 if __name__ == "__main__":

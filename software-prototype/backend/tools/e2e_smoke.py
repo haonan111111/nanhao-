@@ -26,7 +26,7 @@ class SmokeClient(Protocol):
     def post_voice_message(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Create a voice-message session."""
 
-    def get_pending(self, *, limit: int) -> dict[str, Any]:
+    def get_pending(self, *, device_id: str, limit: int) -> dict[str, Any]:
         """Return pending device commands."""
 
     def post_event(self, *, event_type: str, detail: str) -> dict[str, Any]:
@@ -82,7 +82,7 @@ def run_smoke(
     if voice.get("schema_version") != "session.voice_message.v1":
         raise SmokeCheckError(f"unexpected voice schema: {voice.get('schema_version')}")
 
-    pending_before_payload = client.get_pending(limit=limit)
+    pending_before_payload = client.get_pending(device_id=device_id, limit=limit)
     pending_before = _pending_count(pending_before_payload)
     if pending_before <= 0:
         raise SmokeCheckError("no pending device commands after voice message")
@@ -95,7 +95,7 @@ def run_smoke(
             f"executed command count mismatch: expected {pending_before}, got {runner_result['executed']}"
         )
 
-    pending_after_payload = client.get_pending(limit=limit)
+    pending_after_payload = client.get_pending(device_id=device_id, limit=limit)
     pending_after = _pending_count(pending_after_payload)
     if pending_after != 0:
         raise SmokeCheckError(f"pending commands remain after ack: {pending_after}")

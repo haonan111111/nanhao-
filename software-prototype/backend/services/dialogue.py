@@ -8,11 +8,15 @@ LLM provider should happen here, not in the HTTP server.
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from itertools import count
 from typing import Any
 
-from services.device_commands import filter_supported_device_commands, validate_device_command
+from services.device_commands import (
+    filter_supported_device_commands,
+    validate_device_command,
+    validate_execution_options,
+)
 from services.providers import get_llm_provider
 from services.providers.mock import MockLLMProvider
 from services.tts import get_tts_provider
@@ -25,6 +29,10 @@ _REQUEST_COUNTER = count()
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def utc_after_ms(ttl_ms: int) -> str:
+    return (datetime.now(timezone.utc) + timedelta(milliseconds=ttl_ms)).isoformat()
 
 
 def make_request_id(prefix: str = "msg") -> str:
@@ -113,8 +121,22 @@ def queue_device_commands(
     queued: list[dict[str, Any]] = []
     for index, command in enumerate(supported_commands, start=1):
         validated = validate_device_command(command)
-        validated["command_id"] = str(command.get("command_id", "")).strip() or f"{request_id}-cmd-{index}"
-        queued.append({"time": utc_now(), "request_id": request_id, "device_id": device_id, **validated})
+        execution = validate_execution_options(command)
+        ttl_ms = execution["ttl_ms"]
+        validated["command_id"] = execution["command_id"] or f"{request_id}-cmd-{index}"
+        queued.append(
+            {
+                "time": utc_now(),
+                "request_id": request_id,
+                "device_id": device_id,
+                "ttl_ms": ttl_ms,
+                "expires_at": utc_after_ms(ttl_ms),
+                "attempt_count": 0,
+                "max_attempts": execution["max_attempts"],
+                "last_delivered_at": None,
+                **validated,
+            }
+        )
     state["deviceCommands"] = [*queued, *state.get("deviceCommands", [])][:100]
     return queued, skipped_commands
 

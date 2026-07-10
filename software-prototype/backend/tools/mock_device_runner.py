@@ -6,11 +6,12 @@ from __future__ import annotations
 import argparse
 import json
 from typing import Any, Protocol
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
 class DeviceCommandClient(Protocol):
-    def get_pending(self, *, limit: int) -> dict[str, Any]:
+    def get_pending(self, *, device_id: str, limit: int) -> dict[str, Any]:
         """Return pending device commands."""
 
     def post_event(self, *, event_type: str, detail: str) -> dict[str, Any]:
@@ -43,8 +44,9 @@ class HttpDeviceCommandClient:
         with urlopen(request, timeout=10) as response:
             return json.loads(response.read().decode("utf-8"))
 
-    def get_pending(self, *, limit: int) -> dict[str, Any]:
-        return self._request(f"/device/commands/pending?limit={limit}")
+    def get_pending(self, *, device_id: str, limit: int) -> dict[str, Any]:
+        query = urlencode({"limit": limit, "device_id": device_id})
+        return self._request(f"/device/commands/pending?{query}")
 
     def post_event(self, *, event_type: str, detail: str) -> dict[str, Any]:
         return self._request(
@@ -94,7 +96,7 @@ def run_once(
     device_id: str = "prototype-device",
     limit: int = 20,
 ) -> dict[str, Any]:
-    pending = client.get_pending(limit=limit)
+    pending = client.get_pending(device_id=device_id, limit=limit)
     raw_items = pending.get("items", [])
     commands = raw_items if isinstance(raw_items, list) else []
 

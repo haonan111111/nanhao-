@@ -163,3 +163,8 @@ http://127.0.0.1:8787
 - Unsupported reported capabilities return `400 device_capabilities_invalid`.
 - Sessions targeting a registered device only queue commands supported by that device and report skipped commands with `unsupported_by_device`.
 - `/device/commands/pending?device_id=<id>` supports device-specific polling.
+- Queued commands include stable `command_id`, `ttl_ms`, `expires_at`, `attempt_count`, `max_attempts`, and `last_delivered_at`.
+- Expired commands and commands that reach `max_attempts` are dropped from pending and reported in the pending response.
+- Manual device commands may use caller-provided `command_id` for idempotent retry without duplicate queue entries.
+- `/device/commands/ack` rejects wrong-device acknowledgements without removing the other device's command.
+- `backend/tools/mock_device_runner.py` polls pending commands with its own `device_id`.
