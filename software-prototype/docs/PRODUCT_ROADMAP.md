@@ -20,6 +20,7 @@ This roadmap treats "finished" as a safe, reliable, user-testable product, not o
    - Connect one real LLM provider.
    - Add real ASR/TTS provider gates.
    - Keep provider fallback explicit and visible.
+   - Current progress: provider readiness status is implemented; real provider calls still require valid external credentials and runtime verification.
 
 3. Mobile-device control loop
    - Define phone-to-device control protocol.

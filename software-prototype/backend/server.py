@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlparse
 from services.asr import get_asr_provider
 from services.asr.mock import MockASRProvider
 from services.dialogue import handle_session_message, make_request_id, utc_now
+from services.provider_status import build_provider_status
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,7 @@ ENDPOINTS = [
     "/health",
     "/diagnostics",
     "/policy",
+    "/providers/status",
     "/asr/transcribe",
     "/session/message",
     "/session/voice-message",
@@ -102,6 +104,11 @@ def optional_int(value: Any) -> int | None:
 
 
 def handle_asr_transcribe(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    provider_status = build_provider_status()
+    unavailable = provider_unavailable_payload(provider_status, ["asr"])
+    if unavailable:
+        return 503, unavailable
+
     text = str(body.get("text", "")).strip()
     audio_value = body.get("audio_base64")
     audio_base64 = str(audio_value).strip() if audio_value not in (None, "") else None
@@ -124,6 +131,8 @@ def handle_asr_transcribe(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             sample_rate=sample_rate,
         )
     except Exception as exc:
+        if provider.name != "mock":
+            return 503, provider_runtime_error_payload("asr", provider_status, exc)
         fallback_error = f"{type(exc).__name__}: {exc}"
         provider = MockASRProvider()
         transcript = provider.transcribe(
@@ -243,7 +252,44 @@ def provider_setting(name: str, default: str = "mock") -> str:
     return os.environ.get(name, default).strip().lower() or default
 
 
+def provider_unavailable_payload(
+    provider_status: dict[str, Any],
+    kinds: list[str],
+) -> dict[str, Any] | None:
+    providers = provider_status.get("providers", {})
+    for kind in kinds:
+        detail = providers.get(kind, {})
+        if detail.get("status") != "ready":
+            return {
+                "error": "provider_not_ready",
+                "kind": kind,
+                "provider": detail.get("selected", "unknown"),
+                "status": detail.get("status", "unknown"),
+                "missing_config": detail.get("missing_config", []),
+                "message": detail.get("message", f"{kind} provider is not ready"),
+                "provider_status": provider_status,
+            }
+    return None
+
+
+def provider_runtime_error_payload(
+    kind: str,
+    provider_status: dict[str, Any],
+    exc: Exception,
+) -> dict[str, Any]:
+    detail = provider_status.get("providers", {}).get(kind, {})
+    return {
+        "error": "provider_request_failed",
+        "kind": kind,
+        "provider": detail.get("selected", "unknown"),
+        "status": detail.get("status", "unknown"),
+        "message": f"{type(exc).__name__}: {exc}",
+        "provider_status": provider_status,
+    }
+
+
 def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
+    status = build_provider_status()
     return {
         "schema_version": "diagnostics.v1",
         "service": "software-prototype",
@@ -255,6 +301,7 @@ def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
             "llm": provider_setting("AI_COMPANION_LLM_PROVIDER"),
             "tts": provider_setting("AI_COMPANION_TTS_PROVIDER"),
         },
+        "provider_readiness": status["providers"],
         "counts": {
             "summary_memory": len(state.get("summaryMemory", [])),
             "full_history": len(state.get("fullHistory", [])),
@@ -272,6 +319,7 @@ def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_policy(state: dict[str, Any]) -> dict[str, Any]:
+    status = build_provider_status()
     return {
         "schema_version": "policy.v1",
         "service": "software-prototype",
@@ -323,8 +371,10 @@ def build_policy(state: dict[str, Any]) -> dict[str, Any]:
             "llm": provider_setting("AI_COMPANION_LLM_PROVIDER"),
             "tts": provider_setting("AI_COMPANION_TTS_PROVIDER"),
         },
+        "provider_readiness": status["providers"],
         "provider_disclosure": {
-            "mock_disclosure_required": True,
+            "mock_disclosure_required": status["mock_disclosure_required"],
+            "can_claim_real_ai": status["can_claim_real_ai"],
         },
         "endpoints": ENDPOINTS,
     }
@@ -367,6 +417,10 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/policy":
             json_response(self, build_policy(state))
+            return
+
+        if parsed.path == "/providers/status":
+            json_response(self, build_provider_status())
             return
 
         if parsed.path == "/memory/summary":
@@ -418,18 +472,33 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 json_response(self, {"error": "text is required"}, status=400)
                 return
 
-            response = handle_session_message(
-                state,
-                text=text,
-                nickname=nickname,
-                persona=persona,
-                full_memory=full_memory,
-            )
+            provider_status = build_provider_status()
+            unavailable = provider_unavailable_payload(provider_status, ["llm", "tts"])
+            if unavailable:
+                json_response(self, unavailable, status=503)
+                return
+
+            try:
+                response = handle_session_message(
+                    state,
+                    text=text,
+                    nickname=nickname,
+                    persona=persona,
+                    full_memory=full_memory,
+                )
+            except Exception as exc:
+                json_response(self, provider_runtime_error_payload("llm", provider_status, exc), status=503)
+                return
             save_state(state)
             json_response(self, response)
             return
 
         if parsed.path == "/session/voice-message":
+            provider_status = build_provider_status()
+            unavailable = provider_unavailable_payload(provider_status, ["asr", "llm", "tts"])
+            if unavailable:
+                json_response(self, unavailable, status=503)
+                return
             status, response = handle_voice_message(state, body)
             if status == 200:
                 save_state(state)

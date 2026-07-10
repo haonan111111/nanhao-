@@ -81,8 +81,16 @@ $env:AI_COMPANION_DOUBAO_API_KEY="<your-api-key>"
 $env:AI_COMPANION_DOUBAO_MODEL="<your-model-id>"
 ```
 
-If Doubao config or network calls fail, the prototype falls back to `mock` and
-records the reason in `debug.fallback_error`.
+If Doubao is selected but required config is missing, provider status reports
+`not_ready` and session calls return `503` instead of silently falling back to
+`mock`. If a real provider is configured but the runtime request fails, the
+request fails visibly; it must not be presented as a successful mock response.
+
+Provider readiness:
+
+```text
+GET /providers/status
+```
 
 Provider boundary:
 
@@ -169,12 +177,13 @@ For local debugging, the backend exposes:
 ```text
 GET /diagnostics
 GET /policy
+GET /providers/status
 ```
 
 The frontend shows these in the diagnostics and safety policy panels. Use them
 to inspect selected providers, queue counts, event counts, memory state, uptime,
-available endpoints, mock disclosure, and capability boundaries. Do not use
-diagnostics fields to drive hardware behavior.
+available endpoints, mock disclosure, provider readiness, and capability
+boundaries. Do not use diagnostics fields to drive hardware behavior.
 
 The product roadmap is tracked in:
 

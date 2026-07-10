@@ -69,6 +69,15 @@ is not a product behavior contract.
     "llm": "mock",
     "tts": "mock"
   },
+  "provider_readiness": {
+    "llm": {
+      "selected": "mock",
+      "status": "ready",
+      "is_mock": true,
+      "missing_config": [],
+      "can_claim_real_ai": false
+    }
+  },
   "counts": {
     "summary_memory": 2,
     "full_history": 0,
@@ -128,8 +137,18 @@ blocked.
     "llm": "mock",
     "tts": "mock"
   },
+  "provider_readiness": {
+    "llm": {
+      "selected": "mock",
+      "status": "ready",
+      "is_mock": true,
+      "missing_config": [],
+      "can_claim_real_ai": false
+    }
+  },
   "provider_disclosure": {
-    "mock_disclosure_required": true
+    "mock_disclosure_required": true,
+    "can_claim_real_ai": false
   }
 }
 ```
@@ -139,6 +158,68 @@ Rules:
 - Use this policy to display product boundaries and development status.
 - Do not use blocked capabilities in prompts, UI flows, or hardware behavior.
 - Real provider claims require non-mock provider configuration and disclosure.
+
+## GET /providers/status
+
+Provider readiness snapshot for AI integration. It reports selected providers,
+missing configuration, and whether the current setup can be claimed as real AI.
+It must never expose API keys or secret values.
+
+### Response
+
+```json
+{
+  "schema_version": "providers.status.v1",
+  "providers": {
+    "llm": {
+      "kind": "llm",
+      "selected": "doubao",
+      "status": "not_ready",
+      "is_mock": false,
+      "required_config": [
+        "AI_COMPANION_DOUBAO_API_BASE",
+        "AI_COMPANION_DOUBAO_API_KEY",
+        "AI_COMPANION_DOUBAO_MODEL"
+      ],
+      "missing_config": [
+        "AI_COMPANION_DOUBAO_API_BASE",
+        "AI_COMPANION_DOUBAO_MODEL"
+      ],
+      "can_claim_real_ai": false,
+      "message": "Real provider is selected but required configuration is missing."
+    },
+    "asr": {
+      "kind": "asr",
+      "selected": "mock",
+      "status": "ready",
+      "is_mock": true,
+      "required_config": [],
+      "missing_config": [],
+      "can_claim_real_ai": false
+    },
+    "tts": {
+      "kind": "tts",
+      "selected": "mock",
+      "status": "ready",
+      "is_mock": true,
+      "required_config": [],
+      "missing_config": [],
+      "can_claim_real_ai": false
+    }
+  },
+  "mock_disclosure_required": true,
+  "can_claim_real_ai": false,
+  "blocking": []
+}
+```
+
+Rules:
+
+- `mock` providers are valid for prototype testing only.
+- Missing real-provider config returns `not_ready`.
+- Unsupported provider names return `unsupported`.
+- Session APIs must return `503` when required providers are not ready.
+- Runtime failures from real providers must not silently fall back to mock success.
 
 ## POST /session/voice-message
 

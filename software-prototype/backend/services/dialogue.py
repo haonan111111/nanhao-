@@ -175,7 +175,9 @@ def handle_session_message(
             persona=persona,
             summary_memory=list(state.get("summaryMemory", [])),
         )
-    except Exception as exc:  # Keep prototype resilient while providers are wired.
+    except Exception as exc:  # Keep mock prototype resilient without hiding real provider failures.
+        if provider.name != "mock":
+            raise
         fallback_error = f"{type(exc).__name__}: {exc}"
         provider = MockLLMProvider()
         reply = provider.generate(
@@ -193,6 +195,8 @@ def handle_session_message(
             emotion=reply["emotion"],
         )
     except Exception as exc:
+        if tts_provider.name != "mock":
+            raise
         tts_fallback_error = f"{type(exc).__name__}: {exc}"
         tts_provider = MockTTSProvider()
         audio = tts_provider.synthesize(

@@ -63,7 +63,8 @@ $env:AI_COMPANION_DOUBAO_API_KEY="<your-api-key>"
 $env:AI_COMPANION_DOUBAO_MODEL="<your-model-id>"
 ```
 
-配置不完整或调用失败时，系统会自动降级到 `mock`，并在 `debug.fallback_error` 输出原因。
+配置不完整时，`/providers/status` 必须返回 `not_ready`，会话接口必须返回 `503`，不能静默降级到 `mock`。
+真实 Provider 运行时调用失败也必须显式失败，不能被展示成一次成功的 mock 回复。
 
 TTS 环境变量：
 
@@ -128,6 +129,7 @@ http://127.0.0.1:8787
 - `scripts/Start-Prototype.ps1` runs the readiness gate, starts the backend, waits for health and diagnostics, and runs the end-to-end smoke check.
 - `/diagnostics` and the frontend diagnostics panel expose provider, queue, event, memory, and uptime status for local debugging.
 - `/policy` and the frontend safety policy panel expose privacy defaults, provider disclosure, and blocked/restricted capability boundaries.
+- `/providers/status` and the frontend provider readiness panel expose mock/real provider status, missing config, and real-AI claim readiness.
 - Startup checks require both `/health` and `/diagnostics`, so an older backend on port 8787 is not mistaken for the current prototype.
 - Empty ASR input is rejected with `400`.
 - Real microphone recording and real speech recognition are still replacement points.

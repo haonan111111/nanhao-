@@ -15,6 +15,7 @@ const state = {
   reminders: [],
   diagnostics: null,
   policy: null,
+  providerStatus: null,
   logs: [],
 };
 
@@ -46,6 +47,8 @@ const els = {
   diagnosticsList: document.querySelector("#diagnosticsList"),
   policyBadge: document.querySelector("#policyBadge"),
   policyList: document.querySelector("#policyList"),
+  providerStatusBadge: document.querySelector("#providerStatusBadge"),
+  providerStatusList: document.querySelector("#providerStatusList"),
   eventLog: document.querySelector("#eventLog"),
   clearLogBtn: document.querySelector("#clearLogBtn"),
 };
@@ -130,6 +133,7 @@ function render(captionOverride) {
     .join("");
   renderDiagnostics();
   renderPolicy();
+  renderProviderStatus();
 }
 
 function renderDiagnostics() {
@@ -157,6 +161,32 @@ function renderDiagnostics() {
     ["Memory", `${counts.summary_memory ?? 0} summary / full history ${diagnostics.state?.full_history_enabled ? "on" : "off"}`],
   ]
     .map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`)
+    .join("");
+}
+
+function renderProviderStatus() {
+  if (!els.providerStatusBadge || !els.providerStatusList) return;
+  const providerStatus = state.providerStatus;
+  if (!providerStatus) {
+    els.providerStatusBadge.textContent = state.backendOnline ? "loading" : "offline";
+    els.providerStatusList.innerHTML = `
+      <div>
+        <dt>Providers</dt>
+        <dd>${state.backendOnline ? "Loading provider status" : "Offline"}</dd>
+      </div>
+    `;
+    return;
+  }
+
+  const providers = providerStatus.providers || {};
+  els.providerStatusBadge.textContent = providerStatus.can_claim_real_ai ? "real-ready" : "mock/limited";
+  els.providerStatusList.innerHTML = ["llm", "asr", "tts"]
+    .map((kind) => {
+      const item = providers[kind] || {};
+      const missing = item.missing_config?.length ? ` missing_config=${item.missing_config.join(", ")}` : "";
+      const real = item.can_claim_real_ai ? "real" : item.is_mock ? "mock" : "limited";
+      return `<div><dt>${escapeHtml(kind.toUpperCase())}</dt><dd>${escapeHtml(`${item.selected || "-"} / ${item.status || "unknown"} / ${real}${missing}`)}</dd></div>`;
+    })
     .join("");
 }
 
@@ -267,6 +297,7 @@ async function syncBackendState() {
   els.fullMemoryToggle.checked = state.fullMemory;
   await syncDiagnostics();
   await syncPolicy();
+  await syncProviderStatus();
 }
 
 async function syncDiagnostics() {
@@ -284,6 +315,15 @@ async function syncPolicy() {
     state.policy = await apiFetch("/policy");
   } catch (error) {
     logEvent("policy.error", error.message);
+  }
+}
+
+async function syncProviderStatus() {
+  if (!state.backendOnline) return;
+  try {
+    state.providerStatus = await apiFetch("/providers/status");
+  } catch (error) {
+    logEvent("providers.error", error.message);
   }
 }
 
@@ -333,6 +373,7 @@ async function requestAiReply(text) {
     }
     await syncDiagnostics();
     await syncPolicy();
+    await syncProviderStatus();
     return {
       reply: sessionPayload.reply,
       memory_ops: sessionPayload.memory_ops || [],
