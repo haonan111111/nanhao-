@@ -96,6 +96,27 @@ class ProviderConfigFilesTests(unittest.TestCase):
         self.assertIn("AI_COMPANION_DOUBAO_MODEL", completed.stdout)
         self.assertNotIn("secret-value", completed.stdout)
 
+    def test_check_providers_accepts_utf8_bom_on_first_key(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            env_file = Path(temp_dir) / ".env"
+            env_file.write_text(
+                "\n".join(
+                    [
+                        "AI_COMPANION_LLM_PROVIDER=doubao",
+                        "AI_COMPANION_DOUBAO_API_BASE=https://example.invalid/v1",
+                        "AI_COMPANION_DOUBAO_API_KEY=secret-value",
+                        "AI_COMPANION_DOUBAO_MODEL=probe-model",
+                    ]
+                ),
+                encoding="utf-8-sig",
+            )
+            completed = self.run_check_providers(env_file)
+
+        self.assertEqual(0, completed.returncode, completed.stdout)
+        self.assertIn('"selected": "doubao"', completed.stdout)
+        self.assertIn('"status": "ready"', completed.stdout)
+        self.assertNotIn("secret-value", completed.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

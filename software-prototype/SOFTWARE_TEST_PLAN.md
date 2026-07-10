@@ -143,3 +143,9 @@ http://127.0.0.1:8787
 - The provider check exits `0` for the default mock prototype configuration.
 - The provider check exits `2` when a selected real provider is missing required config or is unsupported.
 - The provider check output may list missing config names, but must not print secret values such as API keys.
+- `backend/tools/provider_probe.py` probes the selected LLM provider through the same provider factory used by session calls.
+- `scripts/Probe-Provider.ps1` wraps the provider probe with Python 3.12 verification and env-file loading.
+- Provider probing does not call real vendor APIs unless `--allow-network` / `-AllowNetwork` is explicitly passed.
+- Provider probing exits `3` when a real provider is configured but network probing is not explicitly allowed.
+- Provider probing exits `4` when a real provider call fails, and error output must redact secret values.
+- Tests use a local OpenAI-compatible HTTP server to validate network behavior without contacting external vendors.

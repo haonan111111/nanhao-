@@ -92,6 +92,28 @@ prototype mode. Exit code `2` means at least one selected real provider is
 missing configuration or unsupported. The output lists missing config names
 only and must not print secret values.
 
+Run the LLM provider probe:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Probe-Provider.ps1" -EnvFile "C:\Users\Administrator\Documents\New project\software-prototype\.env"
+```
+
+The probe does not call a real provider by default. When `doubao` is configured,
+it exits `3` until network probing is explicitly allowed:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Probe-Provider.ps1" -EnvFile "C:\Users\Administrator\Documents\New project\software-prototype\.env" -AllowNetwork
+```
+
+Provider probe exit codes:
+
+- `0`: selected LLM provider responded through the expected provider boundary.
+- `2`: selected LLM provider is missing required config or unsupported.
+- `3`: a real provider is configured, but network probing was not explicitly allowed.
+- `4`: a real provider call was attempted and failed visibly.
+
+Probe output is structured JSON and must not print secret values.
+
 Optional Doubao skeleton:
 
 ```powershell

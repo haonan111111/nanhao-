@@ -1,0 +1,79 @@
+param(
+    [string]$EnvFile = "",
+    [string]$Text = "provider connectivity probe",
+    [switch]$AllowNetwork
+)
+
+$ErrorActionPreference = "Stop"
+
+$Root = Split-Path -Parent $PSScriptRoot
+$WorkspaceRoot = Split-Path -Parent $Root
+$WorkspacePython = Join-Path $WorkspaceRoot ".tools\Python312\python.exe"
+$Probe = Join-Path $Root "backend\tools\provider_probe.py"
+
+if ([string]::IsNullOrWhiteSpace($EnvFile)) {
+    $EnvFile = Join-Path $Root ".env"
+}
+
+function Fail-ProviderProbe {
+    param([string]$Message)
+
+    Write-Error "Provider probe failed: $Message"
+    exit 1
+}
+
+function Resolve-Python312 {
+    if (Test-Path -LiteralPath $WorkspacePython) {
+        return $WorkspacePython
+    }
+
+    $pythonManager = Get-Command "pymanager" -ErrorAction SilentlyContinue
+    if (-not $pythonManager) {
+        Fail-ProviderProbe "Python 3.12 runtime is required, but neither workspace Python nor pymanager is available. Do not continue with a fallback runtime."
+    }
+
+    $resolvedPython = $null
+    $pythonManagerExitCode = 1
+    try {
+        $resolvedPython = & $pythonManager.Source exec -3.12 -c "import sys; print(sys.executable)" 2>$null
+        $pythonManagerExitCode = $LASTEXITCODE
+    }
+    catch {
+        $pythonManagerExitCode = 1
+    }
+
+    if ($pythonManagerExitCode -ne 0 -or -not $resolvedPython) {
+        Fail-ProviderProbe "Python 3.12 runtime is required, but pymanager could not resolve it. Do not continue with a fallback runtime."
+    }
+
+    $candidate = ($resolvedPython | Select-Object -Last 1).Trim()
+    if (-not (Test-Path -LiteralPath $candidate)) {
+        Fail-ProviderProbe "Python 3.12 runtime was reported by pymanager, but the executable was not found at $candidate. Do not continue with a fallback runtime."
+    }
+
+    return $candidate
+}
+
+function Assert-Python312 {
+    param([string]$PythonPath)
+
+    $version = & $PythonPath -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"
+    if ($LASTEXITCODE -ne 0 -or $version.Trim() -ne "3.12") {
+        Fail-ProviderProbe "Python 3.12 is required, but $PythonPath reported '$version'. Do not continue with a fallback runtime."
+    }
+}
+
+if (-not (Test-Path -LiteralPath $Probe)) {
+    Fail-ProviderProbe "provider_probe.py is missing at $Probe"
+}
+
+$python = Resolve-Python312
+Assert-Python312 -PythonPath $python
+
+$arguments = @($Probe, "--env-file", $EnvFile, "--text", $Text)
+if ($AllowNetwork) {
+    $arguments += "--allow-network"
+}
+
+& $python @arguments
+exit $LASTEXITCODE
