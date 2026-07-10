@@ -134,3 +134,12 @@ http://127.0.0.1:8787
 - Empty ASR input is rejected with `400`.
 - Real microphone recording and real speech recognition are still replacement points.
 - ASR provider selection is isolated behind `AI_COMPANION_ASR_PROVIDER`.
+
+## Provider Configuration Self-Check
+
+- `software-prototype/.env.example` documents selectable provider environment variables without real secret values.
+- Real `.env` files stay ignored by Git, while `software-prototype/.env.example` remains trackable.
+- `scripts/Check-Providers.ps1` loads a local env file into the current process only, calculates provider readiness, and exits without calling external AI services.
+- The provider check exits `0` for the default mock prototype configuration.
+- The provider check exits `2` when a selected real provider is missing required config or is unsupported.
+- The provider check output may list missing config names, but must not print secret values such as API keys.

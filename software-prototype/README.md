@@ -72,6 +72,26 @@ Current provider:
 AI_COMPANION_LLM_PROVIDER=mock
 ```
 
+Local provider configuration template:
+
+```text
+.env.example
+```
+
+Copy it to `.env` before filling local provider settings. Real `.env` files are
+ignored by Git; `.env.example` is intentionally safe to commit.
+
+Run the provider self-check without making any external AI calls:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Check-Providers.ps1" -EnvFile "C:\Users\Administrator\Documents\New project\software-prototype\.env"
+```
+
+Exit code `0` means the selected providers are locally ready for the current
+prototype mode. Exit code `2` means at least one selected real provider is
+missing configuration or unsupported. The output lists missing config names
+only and must not print secret values.
+
 Optional Doubao skeleton:
 
 ```powershell

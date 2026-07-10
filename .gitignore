@@ -17,6 +17,7 @@ software-prototype/backend/runtime-data/
 *.err.log
 .env
 .env.*
+!software-prototype/.env.example
 
 # OS/editor noise
 Thumbs.db
