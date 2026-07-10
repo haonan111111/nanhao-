@@ -1,0 +1,98 @@
+# -*- coding: utf-8 -*-
+"""API tests for backend diagnostics."""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND_DIR))
+
+from server import PrototypeHandler, STATE_FILE  # noqa: E402
+
+
+class DiagnosticsApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PrototypeHandler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base_url = f"http://127.0.0.1:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.thread.join(timeout=2)
+        cls.server.server_close()
+
+    def setUp(self) -> None:
+        if STATE_FILE.exists():
+            STATE_FILE.unlink()
+
+    def tearDown(self) -> None:
+        if STATE_FILE.exists():
+            STATE_FILE.unlink()
+
+    def request_json(
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, object] | None = None,
+    ) -> tuple[int, dict[str, object]]:
+        body = None
+        if payload is not None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        request = Request(
+            f"{self.base_url}{path}",
+            data=body,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method=method,
+        )
+        try:
+            with urlopen(request, timeout=5) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_diagnostics_reports_providers_counts_and_endpoints(self) -> None:
+        command_status, _ = self.request_json(
+            "/device/commands",
+            method="POST",
+            payload={"type": "avatar_state", "payload": {"state": "speaking"}},
+        )
+        event_status, _ = self.request_json(
+            "/device/events",
+            method="POST",
+            payload={"type": "device.connected", "detail": "ready"},
+        )
+        self.assertEqual(200, command_status)
+        self.assertEqual(200, event_status)
+
+        status, data = self.request_json("/diagnostics")
+
+        self.assertEqual(200, status)
+        self.assertEqual("diagnostics.v1", data["schema_version"])
+        self.assertEqual("software-prototype", data["service"])
+        self.assertTrue(str(data["server_version"]).startswith("CompanionPrototype/"))
+        self.assertGreaterEqual(data["uptime_seconds"], 0)
+
+        self.assertEqual({"asr": "mock", "llm": "mock", "tts": "mock"}, data["providers"])
+        self.assertEqual(1, data["counts"]["pending_device_commands"])
+        self.assertEqual(1, data["counts"]["device_events"])
+        self.assertFalse(data["state"]["full_history_enabled"])
+        self.assertIn("/session/voice-message", data["endpoints"])
+        self.assertIn("/device/commands/pending", data["endpoints"])
+        self.assertIn("/diagnostics", data["endpoints"])
+
+
+if __name__ == "__main__":
+    unittest.main()

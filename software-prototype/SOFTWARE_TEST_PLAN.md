@@ -1,0 +1,134 @@
+# 软件测试开发计划
+
+## 目标
+
+在硬件模组未定前，先验证产品核心软件闭环：
+
+1. 用户唤醒设备。
+2. 设备进入数字人醒来状态。
+3. 用户发起语音/文本输入。
+4. 云端 AI 生成回复。
+5. 设备播放语音并驱动口型、表情、动作。
+6. 根据用户授权保存摘要记忆或完整历史。
+7. 支持基础生活提醒工具。
+
+## 当前阶段：本地模拟
+
+交付物：`index.html` 静态测试台。
+
+当前只模拟：
+
+- 设备连接、唤醒、休眠、异常。
+- ASR/LLM/TTS 的链路状态。
+- AI 回复策略。
+- 摘要记忆与完整历史开关。
+- 提醒创建。
+- 事件日志。
+
+当前不做：
+
+- 真实麦克风录音。
+- 真实 ASR/TTS/LLM API 调用。
+- 真实硬件通信。
+- 最终数字人视觉质量。
+- 支付、会员、账号体系。
+
+## 后端 API 骨架
+
+已提供无依赖 Python 服务：`backend/server.py`。
+
+对话服务已拆分：
+
+- `backend/services/dialogue.py`：会话编排、记忆操作、工具调用、设备指令。
+- `backend/services/providers/base.py`：LLM Provider 接口。
+- `backend/services/providers/mock.py`：当前规则模拟 Provider。
+- `backend/services/providers/doubao.py`：豆包 OpenAI-compatible Provider 骨架。
+- `backend/services/providers/factory.py`：Provider 选择入口。
+- `backend/services/tts/base.py`：TTS Provider 接口。
+- `backend/services/tts/mock.py`：当前 TTS 占位 Provider。
+- `backend/services/tts/factory.py`：TTS Provider 选择入口。
+
+Provider 环境变量：
+
+```powershell
+$env:AI_COMPANION_LLM_PROVIDER="mock"
+```
+
+豆包骨架启用方式：
+
+```powershell
+$env:AI_COMPANION_LLM_PROVIDER="doubao"
+$env:AI_COMPANION_DOUBAO_API_BASE="<your-openai-compatible-base-url>"
+$env:AI_COMPANION_DOUBAO_API_KEY="<your-api-key>"
+$env:AI_COMPANION_DOUBAO_MODEL="<your-model-id>"
+```
+
+配置不完整或调用失败时，系统会自动降级到 `mock`，并在 `debug.fallback_error` 输出原因。
+
+TTS 环境变量：
+
+```powershell
+$env:AI_COMPANION_TTS_PROVIDER="mock"
+```
+
+当前 `audio_tts` 指令会返回占位音频元数据，供前端和硬件适配层提前验证调度字段。
+
+当前接口：
+
+- `/session/message`：发送用户文本，返回回复、情绪、动作。
+- `/memory/summary`：读取和更新摘要记忆。
+- `/memory/full-history`：完整历史开关与删除。
+- `/reminders`：创建、查询、删除提醒。
+- `/device/events`：接收设备状态事件。
+- `/device/commands`：读取或写入设备指令队列。
+
+接口协议：
+
+```text
+docs/API_PROTOCOL.md
+```
+
+运行方式：
+
+```powershell
+pymanager exec -3.12 "C:\Users\Administrator\Documents\New project\software-prototype\backend\server.py"
+```
+
+打开：
+
+```text
+http://127.0.0.1:8787
+```
+
+## 硬件确定后的替换点
+
+根据供应商接口替换 `MockDeviceAdapter`：
+
+- SDK 接口：封装成 `SdkDeviceAdapter`。
+- HTTP/Wi-Fi 接口：封装成 `HttpDeviceAdapter`。
+- 串口接口：封装成 `SerialDeviceAdapter`。
+- 只支持素材播放：增加 `AssetPlaybackAdapter`，把实时互动降级为预渲染素材切换。
+
+## 第一版验收标准
+
+- 用户输入“宝宝我回来啦”，设备进入醒来状态并回复。
+- 用户输入“今天有点累”，AI 进入情绪支持话术。
+- 用户输入“明晚 8 点提醒我运动”，提醒列表产生记录。
+- 完整历史默认关闭，开启后才保存完整对话。
+- 设备异常能显示错误状态并写入日志。
+
+## Current ASR Test Scope
+
+- `/asr/transcribe` accepts text-based simulation input and returns a normalized transcript.
+- `/session/voice-message` runs ASR output through the session reply and device-command protocol.
+- `/device/commands/pending` and `/device/commands/ack` support hardware-side command polling and execution acknowledgement.
+- `backend/tools/mock_device_runner.py` simulates one hardware polling cycle and verifies command acknowledgement behavior.
+- `backend/tools/e2e_smoke.py` validates the full voice-message to device-ack software loop against a running backend.
+- `scripts/Check-Readiness.ps1` verifies Python 3.12, required files, port 8787, `/diagnostics`, diagnostics schema, and backend version before startup proceeds.
+- `scripts/Start-Prototype.ps1` runs the readiness gate, starts the backend, waits for health and diagnostics, and runs the end-to-end smoke check.
+- `/diagnostics` and the frontend diagnostics panel expose provider, queue, event, memory, and uptime status for local debugging.
+- `/policy` and the frontend safety policy panel expose privacy defaults, provider disclosure, and blocked/restricted capability boundaries.
+- Startup checks require both `/health` and `/diagnostics`, so an older backend on port 8787 is not mistaken for the current prototype.
+- Empty ASR input is rejected with `400`.
+- Real microphone recording and real speech recognition are still replacement points.
+- ASR provider selection is isolated behind `AI_COMPANION_ASR_PROVIDER`.

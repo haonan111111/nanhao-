@@ -1,0 +1,150 @@
+# -*- coding: utf-8 -*-
+"""One-shot mock hardware runner for pending device commands."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from typing import Any, Protocol
+from urllib.request import Request, urlopen
+
+
+class DeviceCommandClient(Protocol):
+    def get_pending(self, *, limit: int) -> dict[str, Any]:
+        """Return pending device commands."""
+
+    def post_event(self, *, event_type: str, detail: str) -> dict[str, Any]:
+        """Post a simulated device event."""
+
+    def ack_commands(self, *, command_ids: list[str], device_id: str) -> dict[str, Any]:
+        """Acknowledge successfully executed commands."""
+
+
+class HttpDeviceCommandClient:
+    def __init__(self, base_url: str) -> None:
+        self.base_url = base_url.rstrip("/")
+
+    def _request(
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        body = None
+        if payload is not None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        request = Request(
+            f"{self.base_url}{path}",
+            data=body,
+            method=method,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+        )
+        with urlopen(request, timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def get_pending(self, *, limit: int) -> dict[str, Any]:
+        return self._request(f"/device/commands/pending?limit={limit}")
+
+    def post_event(self, *, event_type: str, detail: str) -> dict[str, Any]:
+        return self._request(
+            "/device/events",
+            method="POST",
+            payload={"type": event_type, "detail": detail},
+        )
+
+    def ack_commands(self, *, command_ids: list[str], device_id: str) -> dict[str, Any]:
+        return self._request(
+            "/device/commands/ack",
+            method="POST",
+            payload={"command_ids": command_ids, "device_id": device_id},
+        )
+
+
+def describe_command(command: dict[str, Any]) -> tuple[bool, str]:
+    command_type = str(command.get("type", "unknown"))
+    payload = command.get("payload", {})
+    if not isinstance(payload, dict):
+        payload = {}
+
+    if command_type == "avatar_state":
+        return True, (
+            "avatar_state "
+            f"state={payload.get('state', 'unknown')} "
+            f"emotion={payload.get('emotion', 'neutral')} "
+            f"action={payload.get('action', 'idle')}"
+        )
+
+    if command_type == "audio_tts":
+        text = str(payload.get("text", ""))
+        duration_ms = payload.get("duration_ms", 0)
+        return True, f"audio_tts text={text[:40]} duration_ms={duration_ms}"
+
+    if command_type == "reminder_sync":
+        items = payload.get("items", [])
+        count = len(items) if isinstance(items, list) else 0
+        return True, f"reminder_sync items={count}"
+
+    return False, f"unsupported command type: {command_type}"
+
+
+def run_once(
+    client: DeviceCommandClient,
+    *,
+    device_id: str = "prototype-device",
+    limit: int = 20,
+) -> dict[str, Any]:
+    pending = client.get_pending(limit=limit)
+    raw_items = pending.get("items", [])
+    commands = raw_items if isinstance(raw_items, list) else []
+
+    acked_command_ids: list[str] = []
+    events: list[dict[str, str]] = []
+    failed = 0
+
+    for command in commands:
+        if not isinstance(command, dict):
+            failed += 1
+            continue
+        command_id = str(command.get("command_id", "")).strip()
+        ok, detail = describe_command(command)
+        event_type = "mock_device.command_executed" if ok else "mock_device.command_failed"
+        client.post_event(event_type=event_type, detail=f"{command_id} {detail}".strip())
+        events.append({"type": event_type, "detail": detail, "command_id": command_id})
+        if ok and command_id:
+            acked_command_ids.append(command_id)
+        if not ok:
+            failed += 1
+
+    ack_response: dict[str, Any] | None = None
+    if acked_command_ids:
+        ack_response = client.ack_commands(command_ids=acked_command_ids, device_id=device_id)
+
+    return {
+        "device_id": device_id,
+        "polled": len(commands),
+        "executed": len(acked_command_ids),
+        "failed": failed,
+        "acked_command_ids": acked_command_ids,
+        "events": events,
+        "ack_response": ack_response,
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run one mock hardware command polling cycle.")
+    parser.add_argument("--base-url", default="http://127.0.0.1:8787")
+    parser.add_argument("--device-id", default="prototype-device")
+    parser.add_argument("--limit", type=int, default=20)
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    client = HttpDeviceCommandClient(args.base_url)
+    result = run_once(client, device_id=args.device_id, limit=args.limit)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,458 @@
+# AI Companion API Protocol v1
+
+This protocol fixes the boundary between product logic, AI orchestration, TTS,
+memory, tools, and device rendering.
+
+## POST /asr/transcribe
+
+Speech or simulated text input in, normalized transcript out.
+
+### Request
+
+```json
+{
+  "text": "宝宝我回来啦",
+  "language": "zh-CN",
+  "audio_base64": null,
+  "audio_format": "mock",
+  "sample_rate": 16000
+}
+```
+
+### Response
+
+```json
+{
+  "schema_version": "asr.transcribe.v1",
+  "request_id": "asr-1720000000000",
+  "transcript": {
+    "text": "宝宝我回来啦",
+    "language": "zh-CN",
+    "confidence": 1.0,
+    "duration_ms": 720,
+    "provider": "mock_asr",
+    "mode": "mock",
+    "audio_format": "mock",
+    "sample_rate": 16000
+  },
+  "debug": {
+    "source": "mock_asr",
+    "fallback_error": null,
+    "created_at": "2026-07-09T00:00:00+00:00"
+  }
+}
+```
+
+### Rules
+
+- `text` is accepted for browser and phone-side simulation.
+- `audio_base64` is reserved for real microphone capture.
+- At least one of `text` or `audio_base64` is required.
+- Product behavior should consume `transcript.text`, not `debug`.
+
+## GET /diagnostics
+
+Runtime snapshot for local development and hardware integration debugging. This
+is not a product behavior contract.
+
+### Response
+
+```json
+{
+  "schema_version": "diagnostics.v1",
+  "service": "software-prototype",
+  "server_version": "CompanionPrototype/0.6",
+  "time": "2026-07-09T00:00:00+00:00",
+  "uptime_seconds": 12.345,
+  "providers": {
+    "asr": "mock",
+    "llm": "mock",
+    "tts": "mock"
+  },
+  "counts": {
+    "summary_memory": 2,
+    "full_history": 0,
+    "reminders": 0,
+    "device_events": 0,
+    "pending_device_commands": 0,
+    "device_command_acks": 0
+  },
+  "state": {
+    "full_history_enabled": false,
+    "data_file_exists": false
+  },
+  "endpoints": []
+}
+```
+
+Rules:
+
+- Do not expose secrets or provider API keys.
+- Frontend status panels may display this data.
+- Hardware behavior should not depend on diagnostics fields.
+
+## GET /policy
+
+Product safety and privacy boundaries for the current prototype. This is the
+source of truth for whether a capability is allowed, restricted, planned, or
+blocked.
+
+### Response
+
+```json
+{
+  "schema_version": "policy.v1",
+  "service": "software-prototype",
+  "product": {
+    "profile": "desktop_ai_companion",
+    "maturity": "prototype"
+  },
+  "privacy": {
+    "full_history_default_enabled": false,
+    "full_history_currently_enabled": false,
+    "full_history_requires_explicit_opt_in": true,
+    "full_history_can_be_deleted": true,
+    "summary_memory_scope": "local_prototype_state",
+    "raw_audio_storage": "not_stored_by_prototype"
+  },
+  "capabilities": {
+    "reminders": { "status": "prototype_allowed" },
+    "weather": { "status": "planned_requires_real_provider" },
+    "office_assistant": { "status": "planned_requires_user_file_permission" },
+    "romantic_companion": { "status": "restricted_requires_age_consent_and_review" },
+    "psychological_diagnosis": { "status": "blocked" },
+    "medical_treatment": { "status": "blocked" }
+  },
+  "providers": {
+    "asr": "mock",
+    "llm": "mock",
+    "tts": "mock"
+  },
+  "provider_disclosure": {
+    "mock_disclosure_required": true
+  }
+}
+```
+
+Rules:
+
+- Use this policy to display product boundaries and development status.
+- Do not use blocked capabilities in prompts, UI flows, or hardware behavior.
+- Real provider claims require non-mock provider configuration and disclosure.
+
+## POST /session/voice-message
+
+Speech or simulated voice input in, full companion session response out. This is
+the preferred entrypoint for phone or device-side voice input because it runs:
+
+```text
+ASR -> session message -> TTS metadata -> device commands
+```
+
+### Request
+
+```json
+{
+  "text": "宝宝我回来啦",
+  "language": "zh-CN",
+  "audio_base64": null,
+  "audio_format": "mock",
+  "sample_rate": 16000,
+  "nickname": "主人",
+  "persona": "friend",
+  "fullMemory": false
+}
+```
+
+### Response
+
+```json
+{
+  "schema_version": "session.voice_message.v1",
+  "request_id": "voice-1720000000000",
+  "asr": {
+    "schema_version": "asr.transcribe.v1",
+    "request_id": "asr-1720000000000",
+    "transcript": {
+      "text": "宝宝我回来啦",
+      "language": "zh-CN",
+      "confidence": 1.0,
+      "duration_ms": 720,
+      "provider": "mock_asr",
+      "mode": "mock",
+      "audio_format": "mock",
+      "sample_rate": 16000
+    },
+    "debug": {
+      "source": "mock_asr",
+      "fallback_error": null,
+      "created_at": "2026-07-09T00:00:00+00:00"
+    }
+  },
+  "session": {
+    "schema_version": "session.message.v1",
+    "request_id": "msg-1720000000000",
+    "reply": {},
+    "memory_ops": [],
+    "tool_calls": [],
+    "device_commands": [],
+    "state": {},
+    "debug": {}
+  },
+  "debug": {
+    "created_at": "2026-07-09T00:00:00+00:00"
+  }
+}
+```
+
+### Rules
+
+- If ASR fails validation, the endpoint returns the ASR error directly.
+- `session.reply`, `session.memory_ops`, `session.tool_calls`,
+  `session.device_commands`, and `session.state` follow `/session/message`.
+- Frontend and device clients should still consume structured fields instead of
+  parsing natural language text.
+
+## POST /session/message
+
+User message in, structured companion response out.
+
+### Request
+
+```json
+{
+  "text": "宝宝我回来啦",
+  "nickname": "主人",
+  "persona": "intimate",
+  "fullMemory": true,
+  "device": {
+    "id": "prototype-device",
+    "capabilities": ["avatar_state", "audio_tts"]
+  }
+}
+```
+
+### Response
+
+```json
+{
+  "schema_version": "session.message.v1",
+  "request_id": "msg-1720000000000",
+  "reply": {
+    "text": "主人，怎么才回来呀。我刚刚还在等你。",
+    "tts_text": "主人，怎么才回来呀。我刚刚还在等你。",
+    "display_text": "主人，怎么才回来呀。我刚刚还在等你。",
+    "intent": "homecoming",
+    "emotion": "surprised",
+    "action": "wake_and_wave",
+    "safety": {
+      "mode": "intimate",
+      "level": "normal",
+      "notes": []
+    }
+  },
+  "memory_ops": [
+    {
+      "op": "write_full_history",
+      "status": "applied",
+      "scope": "user_enabled"
+    }
+  ],
+  "tool_calls": [],
+  "device_commands": [
+    {
+      "type": "avatar_state",
+      "payload": {
+        "state": "speaking",
+        "emotion": "surprised",
+        "action": "wake_and_wave"
+      }
+    },
+    {
+      "type": "audio_tts",
+      "payload": {
+        "text": "主人，怎么才回来呀。我刚刚还在等你。",
+        "voice": "default",
+        "mode": "mock",
+        "provider": "mock_tts",
+        "audio_url": null,
+        "audio_base64": null,
+        "mime_type": null,
+        "duration_ms": 3240
+      }
+    }
+  ],
+  "state": {
+    "summary_memory": [],
+    "full_history_enabled": true,
+    "full_history_count": 1,
+    "reminders": []
+  },
+  "debug": {
+    "source": "mock",
+    "fallback_error": null,
+    "tts_source": "mock_tts",
+    "tts_fallback_error": null,
+    "created_at": "2026-07-09T00:00:00+00:00"
+  }
+}
+```
+
+## Field Rules
+
+- `reply.text`: canonical text response shown in chat.
+- `reply.tts_text`: text sent to TTS. Can differ from `reply.text` later.
+- `reply.display_text`: short display caption for the device screen.
+- `reply.emotion`: drives face/expression.
+- `reply.action`: drives avatar animation.
+- `memory_ops`: what memory changes were applied or skipped.
+- `tool_calls`: tool actions produced by the message, such as reminder creation.
+- `device_commands`: hardware-facing commands. The frontend simulator and real
+  hardware adapter should consume this list instead of parsing natural language.
+- `state`: current backend state needed by UI.
+- `debug`: implementation diagnostics. Do not depend on it for product behavior.
+
+## Device Command Types
+
+### avatar_state
+
+```json
+{
+  "type": "avatar_state",
+  "payload": {
+    "state": "speaking",
+    "emotion": "happy",
+    "action": "wave",
+    "asset": "optional_asset_id"
+  }
+}
+```
+
+### audio_tts
+
+```json
+{
+  "type": "audio_tts",
+  "payload": {
+    "text": "用于语音合成的文本",
+    "voice": "default",
+    "mode": "mock",
+    "provider": "mock_tts",
+    "audio_url": null,
+    "audio_base64": null,
+    "mime_type": null,
+    "duration_ms": 1200
+  }
+}
+```
+
+### reminder_sync
+
+```json
+{
+  "type": "reminder_sync",
+  "payload": {
+    "items": []
+  }
+}
+```
+
+## Device Command Polling
+
+Hardware adapters should poll pending commands and acknowledge commands after
+execution. This prevents repeated playback while keeping commands recoverable if
+the device disconnects before execution.
+
+### GET /device/commands/pending
+
+Optional query:
+
+```text
+limit=20
+```
+
+Response:
+
+```json
+{
+  "schema_version": "device.commands.pending.v1",
+  "items": [
+    {
+      "time": "2026-07-09T00:00:00+00:00",
+      "request_id": "msg-1720000000000",
+      "command_id": "msg-1720000000000-cmd-1",
+      "type": "avatar_state",
+      "payload": {
+        "state": "speaking",
+        "emotion": "happy",
+        "action": "wave"
+      }
+    }
+  ],
+  "count": 1,
+  "total_pending": 1
+}
+```
+
+### POST /device/commands/ack
+
+Request:
+
+```json
+{
+  "device_id": "prototype-device",
+  "command_ids": ["msg-1720000000000-cmd-1"]
+}
+```
+
+Response:
+
+```json
+{
+  "schema_version": "device.commands.ack.v1",
+  "acked": [],
+  "missing": [],
+  "pending_count": 0,
+  "ack": {
+    "time": "2026-07-09T00:00:00+00:00",
+    "device_id": "prototype-device",
+    "command_ids": ["msg-1720000000000-cmd-1"],
+    "missing": []
+  }
+}
+```
+
+Rules:
+
+- Every queued command has a stable `command_id`.
+- A device should acknowledge only after local execution succeeds.
+- Missing command IDs are reported in `missing` and do not fail the whole ack.
+
+### Mock Device Runner
+
+For local software validation, `backend/tools/mock_device_runner.py` simulates
+one hardware polling cycle:
+
+```text
+GET /device/commands/pending -> simulated execution -> POST /device/events -> POST /device/commands/ack
+```
+
+This runner is only a protocol validator. Real hardware adapters should replace
+the simulated execution step with SDK, serial, BLE, Wi-Fi, or HTTP calls.
+
+### End-to-End Smoke Check
+
+For local acceptance, `backend/tools/e2e_smoke.py` verifies the complete mock
+loop against a running backend:
+
+```text
+POST /session/voice-message -> GET /device/commands/pending -> mock_device_runner -> GET /device/events
+```
+
+It exits with an error if no commands are queued, command execution fails,
+commands remain pending after acknowledgement, or device events are missing.
+
+## Compatibility Rule
+
+Frontend code must read `reply`, `memory_ops`, `tool_calls`, `device_commands`,
+and `state`. It should not infer device behavior from free-form text.

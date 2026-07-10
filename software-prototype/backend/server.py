@@ -1,0 +1,551 @@
+# -*- coding: utf-8 -*-
+"""Dependency-free API server for the desktop AI companion prototype."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from services.asr import get_asr_provider
+from services.asr.mock import MockASRProvider
+from services.dialogue import handle_session_message, make_request_id, utc_now
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = ROOT / "runtime-data"
+STATE_FILE = DATA_DIR / "state.json"
+SERVER_VERSION = "CompanionPrototype/0.6"
+SERVER_STARTED_MONOTONIC = time.monotonic()
+ENDPOINTS = [
+    "/health",
+    "/diagnostics",
+    "/policy",
+    "/asr/transcribe",
+    "/session/message",
+    "/session/voice-message",
+    "/memory/summary",
+    "/memory/full-history",
+    "/reminders",
+    "/device/events",
+    "/device/commands",
+    "/device/commands/pending",
+    "/device/commands/ack",
+]
+
+
+DEFAULT_STATE: dict[str, Any] = {
+    "summaryMemory": [
+        "用户偏好：喜欢强视觉第一眼和桌面陪伴存在感。",
+        "产品方向：独立 Wi-Fi 桌面 AI 陪伴舱。",
+    ],
+    "fullHistoryEnabled": False,
+    "fullHistory": [],
+    "reminders": [],
+    "deviceEvents": [],
+    "deviceCommands": [],
+    "deviceCommandAcks": [],
+}
+
+
+def load_state() -> dict[str, Any]:
+    if not STATE_FILE.exists():
+        return json.loads(json.dumps(DEFAULT_STATE, ensure_ascii=False))
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return json.loads(json.dumps(DEFAULT_STATE, ensure_ascii=False))
+
+
+def save_state(state: dict[str, Any]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def json_response(handler: SimpleHTTPRequestHandler, payload: Any, status: int = 200) -> None:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    handler.send_response(status)
+    handler.send_header("Content-Type", "application/json; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header("Access-Control-Allow-Origin", "*")
+    handler.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+    handler.send_header("Access-Control-Allow-Headers", "Content-Type")
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def parse_body(handler: SimpleHTTPRequestHandler) -> dict[str, Any]:
+    length = int(handler.headers.get("Content-Length", "0") or "0")
+    if length <= 0:
+        return {}
+    raw = handler.rfile.read(length)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def handle_asr_transcribe(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    text = str(body.get("text", "")).strip()
+    audio_value = body.get("audio_base64")
+    audio_base64 = str(audio_value).strip() if audio_value not in (None, "") else None
+    if not text and not audio_base64:
+        return 400, {"error": "text or audio_base64 is required"}
+
+    language = str(body.get("language", "zh-CN")).strip() or "zh-CN"
+    audio_format = str(body.get("audio_format", "mock")).strip() or "mock"
+    sample_rate = optional_int(body.get("sample_rate"))
+    request_id = make_request_id("asr")
+
+    fallback_error: str | None = None
+    try:
+        provider = get_asr_provider()
+        transcript = provider.transcribe(
+            audio_base64=audio_base64,
+            text=text,
+            language=language,
+            audio_format=audio_format,
+            sample_rate=sample_rate,
+        )
+    except Exception as exc:
+        fallback_error = f"{type(exc).__name__}: {exc}"
+        provider = MockASRProvider()
+        transcript = provider.transcribe(
+            audio_base64=audio_base64,
+            text=text,
+            language=language,
+            audio_format=audio_format,
+            sample_rate=sample_rate,
+        )
+
+    return 200, {
+        "schema_version": "asr.transcribe.v1",
+        "request_id": request_id,
+        "transcript": transcript,
+        "debug": {
+            "source": provider.name,
+            "fallback_error": fallback_error,
+            "created_at": utc_now(),
+        },
+    }
+
+
+def handle_voice_message(state: dict[str, Any], body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    asr_status, asr_response = handle_asr_transcribe(body)
+    if asr_status != 200:
+        return asr_status, asr_response
+
+    transcript = asr_response.get("transcript", {})
+    text = str(transcript.get("text", "")).strip() if isinstance(transcript, dict) else ""
+    if not text:
+        return 400, {"error": "transcript text is required"}
+
+    nickname = str(body.get("nickname", "user")).strip() or "user"
+    persona = str(body.get("persona", "friend")).strip() or "friend"
+    full_memory = bool(body.get("fullMemory", state.get("fullHistoryEnabled", False)))
+
+    session_response = handle_session_message(
+        state,
+        text=text,
+        nickname=nickname,
+        persona=persona,
+        full_memory=full_memory,
+    )
+    session_response.setdefault("debug", {})["input_text"] = text
+
+    return 200, {
+        "schema_version": "session.voice_message.v1",
+        "request_id": make_request_id("voice"),
+        "asr": asr_response,
+        "session": session_response,
+        "debug": {
+            "created_at": utc_now(),
+        },
+    }
+
+
+def ensure_device_command_ids(state: dict[str, Any]) -> None:
+    seen: set[str] = set()
+    for index, command in enumerate(state.get("deviceCommands", []), start=1):
+        command_id = str(command.get("command_id", "")).strip()
+        if not command_id or command_id in seen:
+            request_id = str(command.get("request_id", make_request_id("cmd")))
+            command_id = f"{request_id}-cmd-{index}"
+            command["command_id"] = command_id
+        seen.add(command_id)
+
+
+def device_commands_pending_response(state: dict[str, Any], limit: int | None = None) -> dict[str, Any]:
+    ensure_device_command_ids(state)
+    items = list(state.get("deviceCommands", []))
+    if limit is not None and limit > 0:
+        items = items[:limit]
+    return {
+        "schema_version": "device.commands.pending.v1",
+        "items": items,
+        "count": len(items),
+        "total_pending": len(state.get("deviceCommands", [])),
+    }
+
+
+def ack_device_commands(state: dict[str, Any], body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    raw_command_ids = body.get("command_ids")
+    if not isinstance(raw_command_ids, list):
+        return 400, {"error": "command_ids is required"}
+
+    command_ids = [str(command_id).strip() for command_id in raw_command_ids if str(command_id).strip()]
+    if not command_ids:
+        return 400, {"error": "command_ids is required"}
+
+    ensure_device_command_ids(state)
+    requested = set(command_ids)
+    pending = list(state.get("deviceCommands", []))
+    acked = [command for command in pending if command.get("command_id") in requested]
+    state["deviceCommands"] = [command for command in pending if command.get("command_id") not in requested]
+
+    acked_ids = {command.get("command_id") for command in acked}
+    missing = [command_id for command_id in command_ids if command_id not in acked_ids]
+    device_id = str(body.get("device_id", "unknown")).strip() or "unknown"
+    ack_record = {
+        "time": utc_now(),
+        "device_id": device_id,
+        "command_ids": [command["command_id"] for command in acked],
+        "missing": missing,
+    }
+    state["deviceCommandAcks"] = [ack_record, *state.get("deviceCommandAcks", [])][:100]
+
+    return 200, {
+        "schema_version": "device.commands.ack.v1",
+        "acked": acked,
+        "missing": missing,
+        "pending_count": len(state.get("deviceCommands", [])),
+        "ack": ack_record,
+    }
+
+
+def provider_setting(name: str, default: str = "mock") -> str:
+    return os.environ.get(name, default).strip().lower() or default
+
+
+def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "schema_version": "diagnostics.v1",
+        "service": "software-prototype",
+        "server_version": SERVER_VERSION,
+        "time": utc_now(),
+        "uptime_seconds": round(time.monotonic() - SERVER_STARTED_MONOTONIC, 3),
+        "providers": {
+            "asr": provider_setting("AI_COMPANION_ASR_PROVIDER"),
+            "llm": provider_setting("AI_COMPANION_LLM_PROVIDER"),
+            "tts": provider_setting("AI_COMPANION_TTS_PROVIDER"),
+        },
+        "counts": {
+            "summary_memory": len(state.get("summaryMemory", [])),
+            "full_history": len(state.get("fullHistory", [])),
+            "reminders": len(state.get("reminders", [])),
+            "device_events": len(state.get("deviceEvents", [])),
+            "pending_device_commands": len(state.get("deviceCommands", [])),
+            "device_command_acks": len(state.get("deviceCommandAcks", [])),
+        },
+        "state": {
+            "full_history_enabled": bool(state.get("fullHistoryEnabled", False)),
+            "data_file_exists": STATE_FILE.exists(),
+        },
+        "endpoints": ENDPOINTS,
+    }
+
+
+def build_policy(state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "schema_version": "policy.v1",
+        "service": "software-prototype",
+        "time": utc_now(),
+        "product": {
+            "profile": "desktop_ai_companion",
+            "maturity": "prototype",
+        },
+        "privacy": {
+            "full_history_default_enabled": bool(DEFAULT_STATE.get("fullHistoryEnabled", False)),
+            "full_history_currently_enabled": bool(state.get("fullHistoryEnabled", False)),
+            "full_history_requires_explicit_opt_in": True,
+            "full_history_can_be_deleted": True,
+            "summary_memory_scope": "local_prototype_state",
+            "raw_audio_storage": "not_stored_by_prototype",
+        },
+        "capabilities": {
+            "companionship": {
+                "status": "prototype_allowed",
+                "boundary": "no deceptive sentience claims; no clinical advice",
+            },
+            "reminders": {
+                "status": "prototype_allowed",
+                "boundary": "local prototype reminders only",
+            },
+            "weather": {
+                "status": "planned_requires_real_provider",
+                "boundary": "must use a real weather provider before product claims",
+            },
+            "office_assistant": {
+                "status": "planned_requires_user_file_permission",
+                "boundary": "requires explicit file/account permission before access",
+            },
+            "romantic_companion": {
+                "status": "restricted_requires_age_consent_and_review",
+                "boundary": "not enabled by default; requires age, consent, and content review gates",
+            },
+            "psychological_diagnosis": {
+                "status": "blocked",
+                "boundary": "must not diagnose mental health conditions",
+            },
+            "medical_treatment": {
+                "status": "blocked",
+                "boundary": "must not provide treatment or emergency medical direction",
+            },
+        },
+        "providers": {
+            "asr": provider_setting("AI_COMPANION_ASR_PROVIDER"),
+            "llm": provider_setting("AI_COMPANION_LLM_PROVIDER"),
+            "tts": provider_setting("AI_COMPANION_TTS_PROVIDER"),
+        },
+        "provider_disclosure": {
+            "mock_disclosure_required": True,
+        },
+        "endpoints": ENDPOINTS,
+    }
+
+
+class PrototypeHandler(SimpleHTTPRequestHandler):
+    server_version = SERVER_VERSION
+
+    def translate_path(self, path: str) -> str:
+        parsed = urlparse(path)
+        clean = parsed.path.lstrip("/") or "index.html"
+        candidate = (ROOT / clean).resolve()
+        if ROOT not in candidate.parents and candidate != ROOT:
+            return str(ROOT / "index.html")
+        if candidate.is_dir():
+            return str(candidate / "index.html")
+        return str(candidate)
+
+    def end_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        super().end_headers()
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        state = load_state()
+
+        if parsed.path == "/health":
+            json_response(self, {"ok": True, "service": "software-prototype", "time": utc_now()})
+            return
+
+        if parsed.path == "/diagnostics":
+            json_response(self, build_diagnostics(state))
+            return
+
+        if parsed.path == "/policy":
+            json_response(self, build_policy(state))
+            return
+
+        if parsed.path == "/memory/summary":
+            json_response(self, {"items": state.get("summaryMemory", [])})
+            return
+
+        if parsed.path == "/memory/full-history":
+            json_response(
+                self,
+                {
+                    "enabled": bool(state.get("fullHistoryEnabled", False)),
+                    "items": state.get("fullHistory", []),
+                },
+            )
+            return
+
+        if parsed.path == "/reminders":
+            json_response(self, {"items": state.get("reminders", [])})
+            return
+
+        if parsed.path == "/device/events":
+            json_response(self, {"items": state.get("deviceEvents", [])})
+            return
+
+        if parsed.path == "/device/commands/pending":
+            query = parse_qs(parsed.query)
+            limit = optional_int(query.get("limit", [None])[0])
+            json_response(self, device_commands_pending_response(state, limit=limit))
+            return
+
+        if parsed.path == "/device/commands":
+            json_response(self, {"items": state.get("deviceCommands", [])})
+            return
+
+        super().do_GET()
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        state = load_state()
+        body = parse_body(self)
+
+        if parsed.path == "/session/message":
+            text = str(body.get("text", "")).strip()
+            nickname = str(body.get("nickname", "主人")).strip() or "主人"
+            persona = str(body.get("persona", "friend")).strip() or "friend"
+            full_memory = bool(body.get("fullMemory", state.get("fullHistoryEnabled", False)))
+
+            if not text:
+                json_response(self, {"error": "text is required"}, status=400)
+                return
+
+            response = handle_session_message(
+                state,
+                text=text,
+                nickname=nickname,
+                persona=persona,
+                full_memory=full_memory,
+            )
+            save_state(state)
+            json_response(self, response)
+            return
+
+        if parsed.path == "/session/voice-message":
+            status, response = handle_voice_message(state, body)
+            if status == 200:
+                save_state(state)
+            json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/asr/transcribe":
+            status, response = handle_asr_transcribe(body)
+            json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/memory/summary":
+            item = str(body.get("item", "")).strip()
+            if not item:
+                json_response(self, {"error": "item is required"}, status=400)
+                return
+            state["summaryMemory"] = [item, *state.get("summaryMemory", [])][:8]
+            save_state(state)
+            json_response(self, {"items": state["summaryMemory"]})
+            return
+
+        if parsed.path == "/memory/full-history":
+            state["fullHistoryEnabled"] = bool(body.get("enabled", False))
+            save_state(state)
+            json_response(self, {"enabled": state["fullHistoryEnabled"]})
+            return
+
+        if parsed.path == "/reminders":
+            text = str(body.get("text", "")).strip()
+            time_text = str(body.get("time", "待确认时间")).strip() or "待确认时间"
+            if not text:
+                json_response(self, {"error": "text is required"}, status=400)
+                return
+            reminder = {"id": make_request_id("rem"), "time": time_text, "text": text}
+            state["reminders"] = [reminder, *state.get("reminders", [])][:50]
+            save_state(state)
+            json_response(self, {"item": reminder, "items": state["reminders"]})
+            return
+
+        if parsed.path == "/device/events":
+            event = {
+                "time": utc_now(),
+                "type": str(body.get("type", "unknown")),
+                "detail": str(body.get("detail", "")),
+            }
+            state["deviceEvents"] = [event, *state.get("deviceEvents", [])][:100]
+            save_state(state)
+            json_response(self, {"item": event, "items": state["deviceEvents"]})
+            return
+
+        if parsed.path == "/device/commands/ack":
+            status, response = ack_device_commands(state, body)
+            if status == 200:
+                save_state(state)
+            json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/device/commands":
+            command_type = str(body.get("type", "")).strip()
+            payload = body.get("payload", {})
+            if not command_type:
+                json_response(self, {"error": "type is required"}, status=400)
+                return
+            request_id = make_request_id("cmd")
+            command = {
+                "time": utc_now(),
+                "request_id": request_id,
+                "command_id": f"{request_id}-cmd-1",
+                "type": command_type,
+                "payload": payload if isinstance(payload, dict) else {},
+            }
+            state["deviceCommands"] = [command, *state.get("deviceCommands", [])][:100]
+            save_state(state)
+            json_response(self, {"item": command, "items": state["deviceCommands"]})
+            return
+
+        json_response(self, {"error": "not found"}, status=404)
+
+    def do_DELETE(self) -> None:
+        parsed = urlparse(self.path)
+        state = load_state()
+
+        if parsed.path == "/memory/full-history":
+            state["fullHistory"] = []
+            save_state(state)
+            json_response(self, {"deleted": True, "items": []})
+            return
+
+        if parsed.path == "/reminders":
+            query = parse_qs(parsed.query)
+            reminder_id = query.get("id", [""])[0]
+            if reminder_id:
+                state["reminders"] = [item for item in state.get("reminders", []) if item.get("id") != reminder_id]
+            else:
+                state["reminders"] = []
+            save_state(state)
+            json_response(self, {"items": state["reminders"]})
+            return
+
+        if parsed.path == "/device/commands":
+            state["deviceCommands"] = []
+            save_state(state)
+            json_response(self, {"items": []})
+            return
+
+        json_response(self, {"error": "not found"}, status=404)
+
+
+def main() -> None:
+    host = "127.0.0.1"
+    port = 8787
+    server = ThreadingHTTPServer((host, port), PrototypeHandler)
+    print(f"Serving prototype at http://{host}:{port}")
+    print("Press Ctrl+C to stop.")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

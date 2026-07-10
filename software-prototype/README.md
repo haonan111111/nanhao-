@@ -1,0 +1,225 @@
+# 3D AI Companion Software Prototype
+
+This is a hardware-independent test console for the desktop AI companion device.
+It lets us validate product behavior before the final hologram/display module is selected.
+
+## What It Tests
+
+- Device state flow: boot, wake, sleep, reconnect, low battery, overheating.
+- AI interaction flow: user input -> simulated ASR -> simulated LLM -> simulated TTS -> avatar action.
+- Memory policy: summary memory by default, full history only when explicitly enabled.
+- Product policy: visible privacy, provider disclosure, and high-risk capability boundaries.
+- Reminder tools: reminders, todo, alarm-like entries, weather placeholder.
+- Hardware adapter boundary: all device-facing behavior is isolated behind a mock adapter.
+
+## How To Run
+
+Recommended Windows one-command startup:
+
+```powershell
+& "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Start-Prototype.ps1"
+```
+
+Or double-click:
+
+```text
+Start-Prototype.cmd
+```
+
+The startup script first runs the readiness gate, launches the backend, waits
+for `/health` and `/diagnostics`, runs the end-to-end smoke check, and prints
+the frontend URL.
+
+Open `index.html` directly in a browser.
+
+No Node, build tool, or network access is required. A local Python 3.12 runtime
+is required for the backend. On Windows, the startup script first checks for the
+workspace Python runtime, then tries Python Manager with `pymanager exec -3.12`.
+If Python 3.12 cannot be verified, startup fails instead of falling back to a
+lower-confidence runtime.
+
+To run the readiness gate directly:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Check-Readiness.ps1"
+```
+
+For API-mode testing, run:
+
+```powershell
+pymanager exec -3.12 "C:\Users\Administrator\Documents\New project\software-prototype\backend\server.py"
+```
+
+Then open:
+
+```text
+http://127.0.0.1:8787
+```
+
+## Replacement Points Later
+
+- Replace `MockDeviceAdapter` with Wi-Fi / serial / BLE / HTTP hardware integration.
+- Add a real LLM provider under `backend/services/providers/` and select it with `AI_COMPANION_LLM_PROVIDER`.
+- Add a real ASR provider under `backend/services/asr/` and select it with `AI_COMPANION_ASR_PROVIDER`.
+- Replace browser speech simulation with real microphone capture on the target device.
+- Replace CSS avatar with Unity/video/rendered asset output once the display module is known.
+
+## LLM Provider
+
+Current provider:
+
+```text
+AI_COMPANION_LLM_PROVIDER=mock
+```
+
+Optional Doubao skeleton:
+
+```powershell
+$env:AI_COMPANION_LLM_PROVIDER="doubao"
+$env:AI_COMPANION_DOUBAO_API_BASE="<your-openai-compatible-base-url>"
+$env:AI_COMPANION_DOUBAO_API_KEY="<your-api-key>"
+$env:AI_COMPANION_DOUBAO_MODEL="<your-model-id>"
+```
+
+If Doubao config or network calls fail, the prototype falls back to `mock` and
+records the reason in `debug.fallback_error`.
+
+Provider boundary:
+
+```text
+backend/services/providers/base.py
+backend/services/providers/mock.py
+backend/services/providers/doubao.py
+backend/services/providers/factory.py
+```
+
+The HTTP server should not call model APIs directly.
+
+## ASR Provider
+
+Current provider:
+
+```text
+AI_COMPANION_ASR_PROVIDER=mock
+```
+
+Provider boundary:
+
+```text
+backend/services/asr/base.py
+backend/services/asr/mock.py
+backend/services/asr/factory.py
+```
+
+The `/asr/transcribe` endpoint currently supports text-based simulation. The
+frontend API mode uses `/session/voice-message`, which runs:
+
+```text
+mock ASR -> session message -> mock TTS metadata -> device commands
+```
+
+This keeps the phone/device recording pipeline testable before real microphone
+input or cloud speech recognition is connected.
+
+## TTS Provider
+
+Current provider:
+
+```text
+AI_COMPANION_TTS_PROVIDER=mock
+```
+
+Provider boundary:
+
+```text
+backend/services/tts/base.py
+backend/services/tts/mock.py
+backend/services/tts/factory.py
+```
+
+The `audio_tts` device command already includes placeholder audio metadata:
+
+- `mode`
+- `provider`
+- `audio_url`
+- `audio_base64`
+- `mime_type`
+- `duration_ms`
+
+## API Contract
+
+The current response contract is documented in:
+
+```text
+docs/API_PROTOCOL.md
+```
+
+The key rule is that product behavior should read structured fields:
+
+- `reply`
+- `memory_ops`
+- `tool_calls`
+- `device_commands`
+- `state`
+
+Do not parse free-form chat text to drive hardware behavior.
+
+For local debugging, the backend exposes:
+
+```text
+GET /diagnostics
+GET /policy
+```
+
+The frontend shows these in the diagnostics and safety policy panels. Use them
+to inspect selected providers, queue counts, event counts, memory state, uptime,
+available endpoints, mock disclosure, and capability boundaries. Do not use
+diagnostics fields to drive hardware behavior.
+
+The product roadmap is tracked in:
+
+```text
+docs/PRODUCT_ROADMAP.md
+```
+
+Voice input clients should prefer:
+
+```text
+POST /session/voice-message
+```
+
+Hardware adapters should consume commands with:
+
+```text
+GET /device/commands/pending
+POST /device/commands/ack
+```
+
+Each queued command includes `command_id`. The adapter should acknowledge a
+command only after the local device action succeeds.
+
+For local hardware-loop simulation, run one polling cycle with:
+
+```powershell
+pymanager exec -3.12 "C:\Users\Administrator\Documents\New project\software-prototype\backend\tools\mock_device_runner.py"
+```
+
+The mock runner polls pending commands, posts simulated device events, and
+acknowledges successfully executed commands.
+
+To validate the full local software loop against a running backend:
+
+```powershell
+pymanager exec -3.12 "C:\Users\Administrator\Documents\New project\software-prototype\backend\tools\e2e_smoke.py"
+```
+
+This sends a mock voice message, verifies device commands were queued, runs the
+mock device runner, checks that pending commands are acknowledged, and confirms
+device events were written.
+
+## Current Assumptions
+
+- Device is standalone and Wi-Fi connected.
+- AI processing is cloud-based.
+- Display hardware is not fixed yet, so avatar rendering is simulated.
+- First software goal is behavior validation, not final visual fidelity.

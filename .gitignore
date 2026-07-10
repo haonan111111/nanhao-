@@ -1,0 +1,25 @@
+# Local tools and downloaded installers
+.tools/
+*.exe
+*.msi
+*.zip
+
+# Python generated files
+__pycache__/
+*.py[cod]
+
+# Prototype runtime state
+runtime-data/
+software-prototype/backend/runtime-data/
+
+# Logs and local environment
+*.log
+*.err.log
+.env
+.env.*
+
+# OS/editor noise
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/

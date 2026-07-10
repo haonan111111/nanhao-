@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>桌面 AI 陪伴舱软件测试台</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hero">
+        <div>
+          <p class="eyebrow">Software Prototype</p>
+          <h1>桌面 AI 陪伴舱测试台</h1>
+          <p class="summary">
+            在硬件模组确定前，先验证唤醒、对话、记忆、提醒和设备状态逻辑。
+          </p>
+        </div>
+        <div class="device-status" aria-live="polite">
+          <span id="connectionDot" class="dot"></span>
+          <span id="connectionLabel">未连接</span>
+        </div>
+      </section>
+
+      <section class="grid">
+        <article class="panel stage-panel">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Device Simulator</p>
+              <h2>设备显示区</h2>
+            </div>
+            <span id="modeBadge" class="badge">offline</span>
+          </div>
+
+          <div class="display-chamber" aria-label="avatar preview">
+            <div class="glass"></div>
+            <div id="avatar" class="avatar sleeping">
+              <div class="avatar-head">
+                <div class="eye left"></div>
+                <div class="eye right"></div>
+                <div class="mouth"></div>
+              </div>
+              <div class="avatar-body"></div>
+            </div>
+            <div id="caption" class="caption">等待设备连接</div>
+          </div>
+
+          <div class="device-actions">
+            <button id="bootBtn" type="button">开机</button>
+            <button id="wakeBtn" type="button">唤醒</button>
+            <button id="sleepBtn" type="button">休眠</button>
+            <button id="errorBtn" type="button">模拟异常</button>
+          </div>
+        </article>
+
+        <article class="panel chat-panel">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">AI Pipeline</p>
+              <h2>对话链路</h2>
+            </div>
+            <span id="latencyBadge" class="badge">0 ms</span>
+          </div>
+
+          <div id="chatLog" class="chat-log" aria-live="polite"></div>
+
+          <form id="chatForm" class="chat-form">
+            <input
+              id="messageInput"
+              type="text"
+              autocomplete="off"
+              placeholder="例如：宝宝我回来啦 / 明晚 8 点提醒我运动"
+            >
+            <button type="submit">发送</button>
+          </form>
+
+          <div class="quick-prompts">
+            <button type="button" data-prompt="宝宝我回来啦">回家钩子</button>
+            <button type="button" data-prompt="今天有点累，想复盘一下">晚间复盘</button>
+            <button type="button" data-prompt="明晚 8 点提醒我运动">提醒测试</button>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Memory</p>
+              <h2>记忆策略</h2>
+            </div>
+            <label class="toggle">
+              <input id="fullMemoryToggle" type="checkbox">
+              <span>完整历史</span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <label for="nicknameInput">昵称</label>
+            <input id="nicknameInput" type="text" value="主人">
+          </div>
+
+          <div class="setting-row">
+            <label for="personaSelect">关系模式</label>
+            <select id="personaSelect">
+              <option value="friend">朋友陪伴</option>
+              <option value="intimate">成人亲密模式</option>
+              <option value="assistant">生活助手</option>
+            </select>
+          </div>
+
+          <div class="memory-box">
+            <h3>摘要记忆</h3>
+            <ul id="summaryMemory"></ul>
+          </div>
+
+          <div class="memory-box">
+            <h3>完整历史状态</h3>
+            <p id="fullMemoryStatus">未开启。只保留摘要和用户确认保存的信息。</p>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Tools</p>
+              <h2>生活提醒</h2>
+            </div>
+            <span id="toolBadge" class="badge">0 items</span>
+          </div>
+
+          <form id="reminderForm" class="stack-form">
+            <input id="reminderText" type="text" placeholder="提醒内容">
+            <input id="reminderTime" type="text" placeholder="时间，例如：明晚 8 点">
+            <button type="submit">添加提醒</button>
+          </form>
+
+          <ul id="reminderList" class="item-list"></ul>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Hardware Adapter</p>
+              <h2>硬件抽象层</h2>
+            </div>
+          </div>
+
+          <dl class="spec-list">
+            <div>
+              <dt>显示输出</dt>
+              <dd id="displaySpec">Mock hologram display</dd>
+            </div>
+            <div>
+              <dt>输入</dt>
+              <dd>Text as simulated ASR</dd>
+            </div>
+            <div>
+              <dt>输出</dt>
+              <dd>Text as simulated TTS</dd>
+            </div>
+            <div>
+              <dt>替换目标</dt>
+              <dd>Wi-Fi / SDK / Serial / HTTP adapter</dd>
+            </div>
+          </dl>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Safety Policy</p>
+              <h2>安全策略</h2>
+            </div>
+            <span id="policyBadge" class="badge">offline</span>
+          </div>
+
+          <dl id="policyList" class="spec-list"></dl>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Diagnostics</p>
+              <h2>运行诊断</h2>
+            </div>
+            <span id="diagnosticsBadge" class="badge">offline</span>
+          </div>
+
+          <dl id="diagnosticsList" class="spec-list"></dl>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Logs</p>
+              <h2>事件日志</h2>
+            </div>
+            <button id="clearLogBtn" type="button" class="secondary">清空</button>
+          </div>
+
+          <ol id="eventLog" class="event-log"></ol>
+        </article>
+      </section>
+    </main>
+
+    <script src="app.js"></script>
+  </body>
+</html>
