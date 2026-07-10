@@ -395,6 +395,20 @@ User message in, structured companion response out.
 
 ## Device Command Types
 
+All queued hardware commands must pass the backend allowlist and payload schema
+before they enter `/device/commands/pending`. Invalid manual commands return
+`400`:
+
+```json
+{
+  "error": "device_command_invalid",
+  "message": "unsupported command type: shell_exec",
+  "allowed_types": ["audio_tts", "avatar_state", "reminder_sync"]
+}
+```
+
+Unknown payload fields are rejected. Required string fields must be non-empty.
+
 ### avatar_state
 
 ```json
@@ -408,6 +422,13 @@ User message in, structured companion response out.
   }
 }
 ```
+
+Rules:
+
+- Allowed `state`: `idle`, `listening`, `thinking`, `speaking`, `sleeping`, `offline`, `error`.
+- Allowed `emotion`: `neutral`, `friendly`, `surprised`, `calm`, `focused`, `happy`.
+- Allowed `action`: `idle`, `idle_talk`, `wake_and_wave`, `listen`, `confirm`, `explain`, `wave`.
+- `asset` is optional and must be a string when present.
 
 ### audio_tts
 
@@ -427,6 +448,14 @@ User message in, structured companion response out.
 }
 ```
 
+Rules:
+
+- `text`, `voice`, `mode`, and `provider` are required non-empty strings.
+- `text` is limited to 500 characters.
+- Allowed `mode`: `mock`, `url`, `base64`.
+- `audio_url`, `audio_base64`, `mime_type`, and `duration_ms` are optional.
+- `duration_ms` must be an integer from `0` to `300000` when present.
+
 ### reminder_sync
 
 ```json
@@ -437,6 +466,12 @@ User message in, structured companion response out.
   }
 }
 ```
+
+Rules:
+
+- `items` is required and must be a list.
+- Each reminder item must include non-empty string fields: `id`, `time`, `text`.
+- At most 50 reminder items can be sent in one command.
 
 ## Device Command Polling
 

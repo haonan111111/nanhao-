@@ -67,7 +67,10 @@ class DiagnosticsApiTests(unittest.TestCase):
         command_status, _ = self.request_json(
             "/device/commands",
             method="POST",
-            payload={"type": "avatar_state", "payload": {"state": "speaking"}},
+            payload={
+                "type": "avatar_state",
+                "payload": {"state": "speaking", "emotion": "friendly", "action": "idle_talk"},
+            },
         )
         event_status, _ = self.request_json(
             "/device/events",

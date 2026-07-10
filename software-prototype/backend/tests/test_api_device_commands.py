@@ -90,12 +90,24 @@ class DeviceCommandApiTests(unittest.TestCase):
         first_status, first = self.request_json(
             "/device/commands",
             method="POST",
-            payload={"type": "avatar_state", "payload": {"state": "speaking"}},
+            payload={
+                "type": "avatar_state",
+                "payload": {"state": "speaking", "emotion": "friendly", "action": "idle_talk"},
+            },
         )
         second_status, second = self.request_json(
             "/device/commands",
             method="POST",
-            payload={"type": "audio_tts", "payload": {"text": "hello"}},
+            payload={
+                "type": "audio_tts",
+                "payload": {
+                    "text": "hello",
+                    "voice": "default",
+                    "mode": "mock",
+                    "provider": "mock_tts",
+                    "duration_ms": 1200,
+                },
+            },
         )
         self.assertEqual(200, first_status)
         self.assertEqual(200, second_status)
@@ -122,6 +134,72 @@ class DeviceCommandApiTests(unittest.TestCase):
 
         self.assertEqual(400, status)
         self.assertEqual("command_ids is required", data["error"])
+
+    def test_manual_command_rejects_unsupported_type(self) -> None:
+        status, data = self.request_json(
+            "/device/commands",
+            method="POST",
+            payload={"type": "shell_exec", "payload": {"command": "format disk"}},
+        )
+
+        self.assertEqual(400, status)
+        self.assertEqual("device_command_invalid", data["error"])
+        self.assertIn("unsupported command type", data["message"])
+
+    def test_manual_avatar_state_requires_safe_payload_schema(self) -> None:
+        status, data = self.request_json(
+            "/device/commands",
+            method="POST",
+            payload={"type": "avatar_state", "payload": {"state": "speaking"}},
+        )
+
+        self.assertEqual(400, status)
+        self.assertEqual("device_command_invalid", data["error"])
+        self.assertIn("missing required payload fields", data["message"])
+        self.assertIn("emotion", data["message"])
+        self.assertIn("action", data["message"])
+
+    def test_manual_audio_tts_rejects_oversized_text(self) -> None:
+        status, data = self.request_json(
+            "/device/commands",
+            method="POST",
+            payload={
+                "type": "audio_tts",
+                "payload": {
+                    "text": "x" * 501,
+                    "voice": "default",
+                    "mode": "mock",
+                    "provider": "mock_tts",
+                },
+            },
+        )
+
+        self.assertEqual(400, status)
+        self.assertEqual("device_command_invalid", data["error"])
+        self.assertIn("text exceeds 500 characters", data["message"])
+
+    def test_session_generated_commands_match_device_command_allowlist(self) -> None:
+        status, data = self.request_json(
+            "/session/voice-message",
+            method="POST",
+            payload={
+                "text": "hello device",
+                "language": "en-US",
+                "audio_format": "mock",
+                "nickname": "tester",
+                "persona": "friend",
+                "fullMemory": False,
+            },
+        )
+
+        self.assertEqual(200, status)
+        commands = data["session"]["device_commands"]
+        self.assertEqual(["avatar_state", "audio_tts"], [command["type"] for command in commands])
+        avatar_payload = commands[0]["payload"]
+        audio_payload = commands[1]["payload"]
+        self.assertEqual({"state", "emotion", "action"}, set(avatar_payload))
+        self.assertIn("text", audio_payload)
+        self.assertLessEqual(len(audio_payload["text"]), 500)
 
 
 if __name__ == "__main__":

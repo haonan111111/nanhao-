@@ -151,3 +151,11 @@ http://127.0.0.1:8787
 - Tests use a local OpenAI-compatible HTTP server to validate network behavior without contacting external vendors.
 - Real LLM provider content must be valid JSON with non-empty string fields: `text`, `tts_text`, `display_text`, `intent`, `emotion`, and `action`.
 - Non-JSON content, missing required fields, empty required fields, or non-string required fields must fail visibly instead of being normalized into a successful reply.
+
+## Device Command Safety Gate
+
+- Hardware-facing commands must pass `services/device_commands.py` before entering the pending command queue.
+- Allowed command types are `avatar_state`, `audio_tts`, and `reminder_sync`.
+- Unsupported command types return `400 device_command_invalid`.
+- Command payloads reject missing required fields, unknown fields, unsafe enum values, and oversized TTS text.
+- Session-generated commands and manual `/device/commands` posts use the same validator.

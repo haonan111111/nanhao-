@@ -1,0 +1,182 @@
+# -*- coding: utf-8 -*-
+"""Validation for hardware-facing device commands."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+MAX_TTS_TEXT_LENGTH = 500
+MAX_REMINDER_ITEMS = 50
+ALLOWED_COMMAND_TYPES = {"avatar_state", "audio_tts", "reminder_sync"}
+ALLOWED_AVATAR_STATES = {"idle", "listening", "thinking", "speaking", "sleeping", "offline", "error"}
+ALLOWED_EMOTIONS = {"neutral", "friendly", "surprised", "calm", "focused", "happy"}
+ALLOWED_ACTIONS = {"idle", "idle_talk", "wake_and_wave", "listen", "confirm", "explain", "wave"}
+ALLOWED_AUDIO_MODES = {"mock", "url", "base64"}
+ALLOWED_AUDIO_MIME_TYPES = {
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/ogg",
+    "audio/webm",
+}
+
+
+class DeviceCommandValidationError(ValueError):
+    """Raised when a command is unsafe or does not match the device schema."""
+
+
+def _payload(command: dict[str, Any]) -> dict[str, Any]:
+    payload = command.get("payload", {})
+    if not isinstance(payload, dict):
+        raise DeviceCommandValidationError("payload must be an object")
+    return payload
+
+
+def _reject_unknown_fields(payload: dict[str, Any], allowed: set[str]) -> None:
+    unknown = sorted(set(payload) - allowed)
+    if unknown:
+        raise DeviceCommandValidationError(f"unsupported payload fields: {', '.join(unknown)}")
+
+
+def _require_fields(payload: dict[str, Any], fields: tuple[str, ...]) -> None:
+    missing = [field for field in fields if field not in payload]
+    if missing:
+        raise DeviceCommandValidationError(f"missing required payload fields: {', '.join(missing)}")
+
+
+def _required_string(payload: dict[str, Any], field: str, *, max_length: int = 120) -> str:
+    value = payload.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise DeviceCommandValidationError(f"{field} must be a non-empty string")
+    value = value.strip()
+    if len(value) > max_length:
+        raise DeviceCommandValidationError(f"{field} exceeds {max_length} characters")
+    return value
+
+
+def _optional_string_or_null(payload: dict[str, Any], field: str, *, max_length: int = 4000) -> str | None:
+    value = payload.get(field)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise DeviceCommandValidationError(f"{field} must be a string or null")
+    value = value.strip()
+    if not value:
+        return None
+    if len(value) > max_length:
+        raise DeviceCommandValidationError(f"{field} exceeds {max_length} characters")
+    return value
+
+
+def _optional_duration_ms(payload: dict[str, Any]) -> int | None:
+    value = payload.get("duration_ms")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise DeviceCommandValidationError("duration_ms must be an integer or null")
+    if value < 0 or value > 300000:
+        raise DeviceCommandValidationError("duration_ms must be between 0 and 300000")
+    return value
+
+
+def _enum(value: str, field: str, allowed: set[str]) -> str:
+    if value not in allowed:
+        raise DeviceCommandValidationError(f"{field} is not allowed: {value}")
+    return value
+
+
+def _validate_avatar_state(payload: dict[str, Any]) -> dict[str, Any]:
+    allowed = {"state", "emotion", "action", "asset"}
+    _reject_unknown_fields(payload, allowed)
+    _require_fields(payload, ("state", "emotion", "action"))
+
+    state = _enum(_required_string(payload, "state"), "state", ALLOWED_AVATAR_STATES)
+    emotion = _enum(_required_string(payload, "emotion"), "emotion", ALLOWED_EMOTIONS)
+    action = _enum(_required_string(payload, "action"), "action", ALLOWED_ACTIONS)
+    asset = _optional_string_or_null(payload, "asset", max_length=120)
+
+    normalized = {"state": state, "emotion": emotion, "action": action}
+    if asset is not None:
+        normalized["asset"] = asset
+    return normalized
+
+
+def _validate_audio_tts(payload: dict[str, Any]) -> dict[str, Any]:
+    allowed = {
+        "text",
+        "voice",
+        "mode",
+        "provider",
+        "audio_url",
+        "audio_base64",
+        "mime_type",
+        "duration_ms",
+    }
+    _reject_unknown_fields(payload, allowed)
+    _require_fields(payload, ("text", "voice", "mode", "provider"))
+
+    text = _required_string(payload, "text", max_length=MAX_TTS_TEXT_LENGTH)
+    voice = _required_string(payload, "voice", max_length=80)
+    mode = _enum(_required_string(payload, "mode", max_length=40), "mode", ALLOWED_AUDIO_MODES)
+    provider = _required_string(payload, "provider", max_length=80)
+    audio_url = _optional_string_or_null(payload, "audio_url", max_length=2000)
+    audio_base64 = _optional_string_or_null(payload, "audio_base64", max_length=200000)
+    mime_type = _optional_string_or_null(payload, "mime_type", max_length=80)
+    if mime_type is not None:
+        _enum(mime_type, "mime_type", ALLOWED_AUDIO_MIME_TYPES)
+    duration_ms = _optional_duration_ms(payload)
+
+    return {
+        "text": text,
+        "voice": voice,
+        "mode": mode,
+        "provider": provider,
+        "audio_url": audio_url,
+        "audio_base64": audio_base64,
+        "mime_type": mime_type,
+        "duration_ms": duration_ms,
+    }
+
+
+def _validate_reminder_item(item: Any, index: int) -> dict[str, str]:
+    if not isinstance(item, dict):
+        raise DeviceCommandValidationError(f"reminder item {index} must be an object")
+    allowed = {"id", "time", "text"}
+    _reject_unknown_fields(item, allowed)
+    _require_fields(item, ("id", "time", "text"))
+    return {
+        "id": _required_string(item, "id", max_length=120),
+        "time": _required_string(item, "time", max_length=120),
+        "text": _required_string(item, "text", max_length=240),
+    }
+
+
+def _validate_reminder_sync(payload: dict[str, Any]) -> dict[str, Any]:
+    _reject_unknown_fields(payload, {"items"})
+    _require_fields(payload, ("items",))
+    items = payload.get("items")
+    if not isinstance(items, list):
+        raise DeviceCommandValidationError("items must be a list")
+    if len(items) > MAX_REMINDER_ITEMS:
+        raise DeviceCommandValidationError(f"items exceeds {MAX_REMINDER_ITEMS}")
+    return {"items": [_validate_reminder_item(item, index) for index, item in enumerate(items)]}
+
+
+def validate_device_command(command: dict[str, Any]) -> dict[str, Any]:
+    command_type = str(command.get("type", "")).strip()
+    if not command_type:
+        raise DeviceCommandValidationError("type is required")
+    if command_type not in ALLOWED_COMMAND_TYPES:
+        raise DeviceCommandValidationError(f"unsupported command type: {command_type}")
+
+    payload = _payload(command)
+    if command_type == "avatar_state":
+        normalized_payload = _validate_avatar_state(payload)
+    elif command_type == "audio_tts":
+        normalized_payload = _validate_audio_tts(payload)
+    else:
+        normalized_payload = _validate_reminder_sync(payload)
+
+    return {"type": command_type, "payload": normalized_payload}

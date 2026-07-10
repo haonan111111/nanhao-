@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 from services.asr import get_asr_provider
 from services.asr.mock import MockASRProvider
+from services.device_commands import DeviceCommandValidationError, validate_device_command
 from services.dialogue import handle_session_message, make_request_id, utc_now
 from services.provider_status import build_provider_status
 
@@ -562,13 +563,25 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
             if not command_type:
                 json_response(self, {"error": "type is required"}, status=400)
                 return
+            try:
+                validated = validate_device_command({"type": command_type, "payload": payload})
+            except DeviceCommandValidationError as exc:
+                json_response(
+                    self,
+                    {
+                        "error": "device_command_invalid",
+                        "message": str(exc),
+                        "allowed_types": sorted(["avatar_state", "audio_tts", "reminder_sync"]),
+                    },
+                    status=400,
+                )
+                return
             request_id = make_request_id("cmd")
             command = {
                 "time": utc_now(),
                 "request_id": request_id,
                 "command_id": f"{request_id}-cmd-1",
-                "type": command_type,
-                "payload": payload if isinstance(payload, dict) else {},
+                **validated,
             }
             state["deviceCommands"] = [command, *state.get("deviceCommands", [])][:100]
             save_state(state)

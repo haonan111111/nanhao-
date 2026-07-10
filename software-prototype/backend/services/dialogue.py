@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from itertools import count
 from typing import Any
 
+from services.device_commands import validate_device_command
 from services.providers import get_llm_provider
 from services.providers.mock import MockLLMProvider
 from services.tts import get_tts_provider
@@ -107,8 +108,9 @@ def queue_device_commands(
 ) -> None:
     queued: list[dict[str, Any]] = []
     for index, command in enumerate(commands, start=1):
-        command.setdefault("command_id", f"{request_id}-cmd-{index}")
-        queued.append({"time": utc_now(), "request_id": request_id, **command})
+        validated = validate_device_command(command)
+        validated["command_id"] = str(command.get("command_id", "")).strip() or f"{request_id}-cmd-{index}"
+        queued.append({"time": utc_now(), "request_id": request_id, **validated})
     state["deviceCommands"] = [*queued, *state.get("deviceCommands", [])][:100]
 
 
