@@ -639,8 +639,28 @@ one hardware polling cycle:
 GET /device/commands/pending?device_id=<id> -> simulated execution -> POST /device/events -> POST /device/commands/ack
 ```
 
-This runner is only a protocol validator. Real hardware adapters should replace
-the simulated execution step with SDK, serial, BLE, Wi-Fi, or HTTP calls.
+This runner is only a protocol validator. The execution step is isolated behind
+the device adapter boundary:
+
+```text
+backend/services/device_adapters/base.py
+backend/services/device_adapters/mock.py
+backend/services/device_adapters/factory.py
+```
+
+Rules:
+
+- `AI_COMPANION_DEVICE_ADAPTER=mock` is the default and only supported adapter
+  in this prototype stage.
+- Unsupported adapter names fail visibly instead of falling back to mock
+  hardware.
+- A device adapter executes exactly one queued command and returns an execution
+  result with `success`, `should_ack`, `event_type`, and `detail`.
+- The runner acknowledges only commands whose adapter result sets
+  `should_ack=true`.
+- Real hardware integrations must add a new adapter behind this boundary. SDK,
+  serial, BLE, Wi-Fi, HTTP, or asset-playback implementations must not bypass
+  command validation, TTL, retry, `device_id`, or ack rules.
 
 ### End-to-End Smoke Check
 
@@ -653,6 +673,8 @@ POST /session/voice-message -> GET /device/commands/pending -> mock_device_runne
 
 It exits with an error if no commands are queued, command execution fails,
 commands remain pending after acknowledgement, or device events are missing.
+Both smoke tools accept `--adapter mock`; when omitted, they read
+`AI_COMPANION_DEVICE_ADAPTER`.
 
 ## Compatibility Rule
 

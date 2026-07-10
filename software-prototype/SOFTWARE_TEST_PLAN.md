@@ -168,3 +168,7 @@ http://127.0.0.1:8787
 - Manual device commands may use caller-provided `command_id` for idempotent retry without duplicate queue entries.
 - `/device/commands/ack` rejects wrong-device acknowledgements without removing the other device's command.
 - `backend/tools/mock_device_runner.py` polls pending commands with its own `device_id`.
+- `backend/services/device_adapters/` defines the hardware adapter contract used by runner tools.
+- `AI_COMPANION_DEVICE_ADAPTER=mock` selects the current mock adapter; unsupported adapter names fail visibly.
+- Device runners acknowledge only commands whose adapter execution result sets `should_ack=true`.
+- Future SDK, HTTP/Wi-Fi, serial, BLE, or asset-playback hardware integrations must be added behind the adapter boundary.

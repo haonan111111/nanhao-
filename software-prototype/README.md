@@ -260,6 +260,33 @@ POST /device/commands/ack
 Each queued command includes `command_id`. The adapter should acknowledge a
 command only after the local device action succeeds.
 
+## Device Adapter
+
+Current adapter:
+
+```text
+AI_COMPANION_DEVICE_ADAPTER=mock
+```
+
+Adapter boundary:
+
+```text
+backend/services/device_adapters/base.py
+backend/services/device_adapters/mock.py
+backend/services/device_adapters/factory.py
+```
+
+The backend server owns queueing, validation, TTL, retry limits, and ack
+tracking. The device adapter owns only local command execution. A real supplier
+integration should add a new adapter behind this boundary, for example:
+
+- SDK adapter: call a vendor SDK from `execute(command)`.
+- HTTP/Wi-Fi adapter: translate each command to the vendor's local HTTP API.
+- Serial adapter: serialize commands to a whitelisted serial protocol.
+- Asset playback adapter: map commands to pre-rendered asset playback.
+
+Unsupported adapter names fail visibly instead of falling back to mock hardware.
+
 For local hardware-loop simulation, run one polling cycle with:
 
 ```powershell
@@ -268,6 +295,12 @@ pymanager exec -3.12 "C:\Users\Administrator\Documents\New project\software-prot
 
 The mock runner polls pending commands, posts simulated device events, and
 acknowledges successfully executed commands.
+
+Select the adapter explicitly when needed:
+
+```powershell
+pymanager exec -3.12 "C:\Users\Administrator\Documents\New project\software-prototype\backend\tools\mock_device_runner.py" --adapter mock
+```
 
 To validate the full local software loop against a running backend:
 

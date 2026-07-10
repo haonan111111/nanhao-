@@ -12,6 +12,7 @@ from typing import Any, Protocol
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from services.device_adapters import DeviceAdapter, get_device_adapter
 from tools.mock_device_runner import HttpDeviceCommandClient, run_once
 
 
@@ -67,7 +68,9 @@ def run_smoke(
     text: str = "hello device",
     device_id: str = "prototype-device",
     limit: int = 20,
+    adapter: DeviceAdapter | None = None,
 ) -> dict[str, Any]:
+    adapter = adapter or get_device_adapter()
     client.delete_commands()
     voice = client.post_voice_message(
         {
@@ -87,7 +90,7 @@ def run_smoke(
     if pending_before <= 0:
         raise SmokeCheckError("no pending device commands after voice message")
 
-    runner_result = run_once(client, device_id=device_id, limit=limit)
+    runner_result = run_once(client, device_id=device_id, limit=limit, adapter=adapter)
     if runner_result["failed"]:
         raise SmokeCheckError(f"mock device runner failed commands: {runner_result['failed']}")
     if runner_result["executed"] != pending_before:
@@ -125,13 +128,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device-id", default="prototype-device")
     parser.add_argument("--text", default="hello device")
     parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--adapter", default=None)
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
     client = HttpSmokeClient(args.base_url)
-    result = run_smoke(client, text=args.text, device_id=args.device_id, limit=args.limit)
+    adapter = get_device_adapter(args.adapter)
+    result = run_smoke(client, text=args.text, device_id=args.device_id, limit=args.limit, adapter=adapter)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

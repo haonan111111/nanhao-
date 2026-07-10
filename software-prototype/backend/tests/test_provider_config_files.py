@@ -45,6 +45,7 @@ class ProviderConfigFilesTests(unittest.TestCase):
             "AI_COMPANION_LLM_PROVIDER",
             "AI_COMPANION_ASR_PROVIDER",
             "AI_COMPANION_TTS_PROVIDER",
+            "AI_COMPANION_DEVICE_ADAPTER",
             "AI_COMPANION_DOUBAO_API_BASE",
             "AI_COMPANION_DOUBAO_API_KEY",
             "AI_COMPANION_DOUBAO_MODEL",

@@ -5,9 +5,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
+from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from services.device_adapters import DeviceAdapter, get_device_adapter
 
 
 class DeviceCommandClient(Protocol):
@@ -63,39 +70,14 @@ class HttpDeviceCommandClient:
         )
 
 
-def describe_command(command: dict[str, Any]) -> tuple[bool, str]:
-    command_type = str(command.get("type", "unknown"))
-    payload = command.get("payload", {})
-    if not isinstance(payload, dict):
-        payload = {}
-
-    if command_type == "avatar_state":
-        return True, (
-            "avatar_state "
-            f"state={payload.get('state', 'unknown')} "
-            f"emotion={payload.get('emotion', 'neutral')} "
-            f"action={payload.get('action', 'idle')}"
-        )
-
-    if command_type == "audio_tts":
-        text = str(payload.get("text", ""))
-        duration_ms = payload.get("duration_ms", 0)
-        return True, f"audio_tts text={text[:40]} duration_ms={duration_ms}"
-
-    if command_type == "reminder_sync":
-        items = payload.get("items", [])
-        count = len(items) if isinstance(items, list) else 0
-        return True, f"reminder_sync items={count}"
-
-    return False, f"unsupported command type: {command_type}"
-
-
 def run_once(
     client: DeviceCommandClient,
     *,
     device_id: str = "prototype-device",
     limit: int = 20,
+    adapter: DeviceAdapter | None = None,
 ) -> dict[str, Any]:
+    adapter = adapter or get_device_adapter()
     pending = client.get_pending(device_id=device_id, limit=limit)
     raw_items = pending.get("items", [])
     commands = raw_items if isinstance(raw_items, list) else []
@@ -108,14 +90,13 @@ def run_once(
         if not isinstance(command, dict):
             failed += 1
             continue
-        command_id = str(command.get("command_id", "")).strip()
-        ok, detail = describe_command(command)
-        event_type = "mock_device.command_executed" if ok else "mock_device.command_failed"
-        client.post_event(event_type=event_type, detail=f"{command_id} {detail}".strip())
-        events.append({"type": event_type, "detail": detail, "command_id": command_id})
-        if ok and command_id:
-            acked_command_ids.append(command_id)
-        if not ok:
+        result = adapter.execute(command)
+        event_detail = f"{result.command_id} {result.detail}".strip()
+        client.post_event(event_type=result.event_type, detail=event_detail)
+        events.append({"type": result.event_type, "detail": result.detail, "command_id": result.command_id})
+        if result.should_ack:
+            acked_command_ids.append(result.command_id)
+        if not result.success:
             failed += 1
 
     ack_response: dict[str, Any] | None = None
@@ -124,6 +105,7 @@ def run_once(
 
     return {
         "device_id": device_id,
+        "adapter": adapter.name,
         "polled": len(commands),
         "executed": len(acked_command_ids),
         "failed": failed,
@@ -138,13 +120,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-url", default="http://127.0.0.1:8787")
     parser.add_argument("--device-id", default="prototype-device")
     parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--adapter", default=None)
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
     client = HttpDeviceCommandClient(args.base_url)
-    result = run_once(client, device_id=args.device_id, limit=args.limit)
+    adapter = get_device_adapter(args.adapter)
+    result = run_once(client, device_id=args.device_id, limit=args.limit, adapter=adapter)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

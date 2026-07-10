@@ -13,6 +13,28 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
 from tools.e2e_smoke import SmokeCheckError, run_smoke  # noqa: E402
+from services.device_adapters.base import DeviceExecutionResult  # noqa: E402
+
+
+class SmokeAdapter:
+    name = "smoke_adapter"
+
+    def __init__(self) -> None:
+        self.executed_command_ids: list[str] = []
+
+    def capabilities(self) -> list[str]:
+        return ["avatar_state", "audio_tts", "reminder_sync"]
+
+    def execute(self, command: dict[str, object]) -> DeviceExecutionResult:
+        command_id = str(command.get("command_id", "")).strip()
+        self.executed_command_ids.append(command_id)
+        return DeviceExecutionResult(
+            command_id=command_id,
+            success=True,
+            should_ack=True,
+            event_type="smoke_adapter.command_executed",
+            detail=f"{command_id} executed",
+        )
 
 
 class FakeSmokeClient:
@@ -99,13 +121,16 @@ class E2ESmokeTests(unittest.TestCase):
 
     def test_run_smoke_exercises_voice_to_device_ack_loop(self) -> None:
         client = FakeSmokeClient()
+        adapter = SmokeAdapter()
 
-        result = run_smoke(client, text="hello device", device_id="prototype-device", limit=20)
+        result = run_smoke(client, text="hello device", device_id="prototype-device", limit=20, adapter=adapter)
 
         self.assertTrue(client.deleted)
         self.assertEqual("hello device", client.voice_payloads[0]["text"])
         self.assertEqual("session.voice_message.v1", result["voice_schema"])
         self.assertEqual(2, result["pending_before"])
+        self.assertEqual(["msg-voice-cmd-1", "msg-voice-cmd-2"], adapter.executed_command_ids)
+        self.assertEqual("smoke_adapter", result["runner"]["adapter"])
         self.assertEqual(2, result["runner"]["executed"])
         self.assertEqual(0, result["runner"]["failed"])
         self.assertEqual(0, result["pending_after"])
