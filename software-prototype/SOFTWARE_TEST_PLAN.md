@@ -171,6 +171,10 @@ http://127.0.0.1:8787
 - `backend/services/device_adapters/` defines the hardware adapter contract used by runner tools.
 - `AI_COMPANION_DEVICE_ADAPTER=mock` selects the current mock adapter; unsupported adapter names fail visibly.
 - `AI_COMPANION_DEVICE_ADAPTER=http` requires `AI_COMPANION_DEVICE_HTTP_BASE_URL` before it can execute commands.
+- `backend/tools/device_adapter_probe.py` probes the selected adapter through the same adapter factory.
+- `scripts/Probe-DeviceAdapter.ps1` wraps the probe with Python 3.12 verification and env-file loading.
+- Device adapter probing exits `0` for default mock, `2` for missing or unsupported adapter config, `3` when HTTP network probing is not explicitly allowed, and `4` for visible execution failure.
+- Device adapter probing must not contact a supplier HTTP endpoint unless `--allow-network` / `-AllowNetwork` is explicitly passed.
 - The HTTP supplier adapter posts structured command JSON and only acknowledges when the supplier endpoint returns `ok: true`.
 - HTTP adapter transport errors, vendor failure responses, and unsupported adapter names must not leak token values.
 - Device runners acknowledge only commands whose adapter execution result sets `should_ack=true`.

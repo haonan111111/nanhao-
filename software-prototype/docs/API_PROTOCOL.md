@@ -654,6 +654,16 @@ Rules:
 - `AI_COMPANION_DEVICE_ADAPTER=mock` is the default for local prototype testing.
 - `AI_COMPANION_DEVICE_ADAPTER=http` enables the supplier HTTP adapter only when
   `AI_COMPANION_DEVICE_HTTP_BASE_URL` is configured.
+- `backend/tools/device_adapter_probe.py` probes the selected adapter through the
+  same factory used by runner tools.
+- `scripts/Probe-DeviceAdapter.ps1` wraps the probe with Python 3.12
+  verification and env-file loading.
+- The probe executes one safe `avatar_state` command with command ID
+  `device-adapter-probe`.
+- Supplier HTTP probing requires explicit `--allow-network` / `-AllowNetwork`.
+  Without it, a configured HTTP adapter exits before any network attempt.
+- Probe output uses schema `device_adapter.probe.v1`, reports whether network
+  was attempted, and must not print token or secret values.
 - The HTTP adapter posts one command JSON object to
   `AI_COMPANION_DEVICE_HTTP_COMMAND_PATH`, default `/commands/execute`.
 - The supplier endpoint must return a JSON object. Only `{"ok": true}` is

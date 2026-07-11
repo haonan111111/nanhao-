@@ -302,6 +302,28 @@ supplier endpoint returns JSON with `ok: true`. Missing base URL or unsupported
 adapter names fail visibly. Serial and SDK adapters are intentionally not
 enabled until a supplier protocol or SDK is available.
 
+Run the device adapter probe before connecting a supplier sample:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Probe-DeviceAdapter.ps1" -EnvFile "C:\Users\Administrator\Documents\New project\software-prototype\.env"
+```
+
+The probe does not contact a supplier endpoint by default. When `http` is
+configured, it exits `3` until network probing is explicitly allowed:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Probe-DeviceAdapter.ps1" -EnvFile "C:\Users\Administrator\Documents\New project\software-prototype\.env" -AllowNetwork
+```
+
+Device adapter probe exit codes:
+
+- `0`: selected adapter executed the safe probe command and returned an ackable result.
+- `2`: selected adapter is missing required config or unsupported.
+- `3`: HTTP supplier probing was not explicitly allowed.
+- `4`: adapter execution was attempted and failed visibly.
+
+Probe output is structured JSON and must not print token or secret values.
+
 For local hardware-loop simulation, run one polling cycle with:
 
 ```powershell
