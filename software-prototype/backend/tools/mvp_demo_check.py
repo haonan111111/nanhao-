@@ -394,12 +394,32 @@ def build_evaluation(scenarios: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _optional_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def build_hardware_sample(adapter_type: str, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+    metadata = metadata or {}
+    return {
+        "schema_version": "mvp.hardware_sample.v1",
+        "adapter_type": adapter_type,
+        "supplier_name": _optional_text(metadata.get("supplier_name")),
+        "hardware_sample_id": _optional_text(metadata.get("hardware_sample_id")),
+        "firmware_version": _optional_text(metadata.get("firmware_version")),
+        "notes": _optional_text(metadata.get("notes")),
+    }
+
+
 def run_demo(
     client: MvpDemoClient,
     *,
     adapter: DeviceAdapter | None = None,
     device_id: str = "prototype-device",
     limit: int = 20,
+    sample_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     adapter = adapter or get_device_adapter()
     scenarios = [
@@ -424,6 +444,7 @@ def run_demo(
         "ok": evaluation["status"] == "pass",
         "device_id": device_id,
         "adapter": adapter.name,
+        "hardware_sample": build_hardware_sample(adapter.name, sample_metadata),
         "evaluation": evaluation,
         "scenarios": scenarios,
     }
@@ -443,6 +464,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--adapter", default=None)
     parser.add_argument("--report-file", default="")
+    parser.add_argument("--supplier-name", default="")
+    parser.add_argument("--hardware-sample-id", default="")
+    parser.add_argument("--firmware-version", default="")
+    parser.add_argument("--hardware-notes", default="")
     return parser
 
 
@@ -450,12 +475,26 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     client = HttpMvpDemoClient(args.base_url)
     adapter = get_device_adapter(args.adapter)
+    sample_metadata = {
+        "supplier_name": args.supplier_name,
+        "hardware_sample_id": args.hardware_sample_id,
+        "firmware_version": args.firmware_version,
+        "notes": args.hardware_notes,
+    }
     try:
-        result = run_demo(client, adapter=adapter, device_id=args.device_id, limit=args.limit)
+        result = run_demo(
+            client,
+            adapter=adapter,
+            device_id=args.device_id,
+            limit=args.limit,
+            sample_metadata=sample_metadata,
+        )
     except (HTTPError, URLError, TimeoutError, OSError) as exc:
         result = {
             "schema_version": "mvp.demo_check.v1",
             "ok": False,
+            "adapter": adapter.name,
+            "hardware_sample": build_hardware_sample(adapter.name, sample_metadata),
             "error": f"{type(exc).__name__}: {exc}",
             "hint": "Start the prototype backend before running the MVP demo check.",
         }

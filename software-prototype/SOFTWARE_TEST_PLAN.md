@@ -196,3 +196,4 @@ http://127.0.0.1:8787
 - `reminder_creation` requires a reminder tool call, persisted reminder state, a `reminder_sync` command, and successful command acknowledgement.
 - `memory_privacy` requires full history to stay empty while disabled and to write only after explicit opt-in.
 - Demo report output must preserve the same structured `mvp.demo_check.v1` result that is printed to the console, include an `mvp.demo_evaluation.v1` pass-rate and failure summary, and default to `runtime-data\mvp-demo-report.json` in the startup flow.
+- Supplier/sample metadata must be recorded under `mvp.hardware_sample.v1` for traceability, but must not change the MVP pass/fail decision.

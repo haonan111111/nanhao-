@@ -77,6 +77,10 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("ReportFile", content)
         self.assertIn("runtime-data", content)
         self.assertIn("MVP demo report", content)
+        self.assertIn("SupplierName", content)
+        self.assertIn("HardwareSampleId", content)
+        self.assertIn("FirmwareVersion", content)
+        self.assertIn("HardwareNotes", content)
         self.assertIn("Start-Process", content)
 
         start_index = content.index("Start-Prototype.ps1")

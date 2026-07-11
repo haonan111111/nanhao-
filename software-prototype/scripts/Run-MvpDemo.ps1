@@ -3,7 +3,11 @@ param(
     [string]$DeviceId = "prototype-device",
     [int]$Limit = 20,
     [string]$Adapter = "",
-    [string]$ReportFile = ""
+    [string]$ReportFile = "",
+    [string]$SupplierName = "",
+    [string]$HardwareSampleId = "",
+    [string]$FirmwareVersion = "",
+    [string]$HardwareNotes = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -76,6 +80,22 @@ if (-not [string]::IsNullOrWhiteSpace($Adapter)) {
 if (-not [string]::IsNullOrWhiteSpace($ReportFile)) {
     $arguments += "--report-file"
     $arguments += $ReportFile
+}
+if (-not [string]::IsNullOrWhiteSpace($SupplierName)) {
+    $arguments += "--supplier-name"
+    $arguments += $SupplierName
+}
+if (-not [string]::IsNullOrWhiteSpace($HardwareSampleId)) {
+    $arguments += "--hardware-sample-id"
+    $arguments += $HardwareSampleId
+}
+if (-not [string]::IsNullOrWhiteSpace($FirmwareVersion)) {
+    $arguments += "--firmware-version"
+    $arguments += $FirmwareVersion
+}
+if (-not [string]::IsNullOrWhiteSpace($HardwareNotes)) {
+    $arguments += "--hardware-notes"
+    $arguments += $HardwareNotes
 }
 
 & $python @arguments

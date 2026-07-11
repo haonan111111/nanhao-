@@ -1,7 +1,11 @@
 param(
     [switch]$OpenBrowser,
     [string]$BaseUrl = "http://127.0.0.1:8787",
-    [string]$ReportFile = ""
+    [string]$ReportFile = "",
+    [string]$SupplierName = "",
+    [string]$HardwareSampleId = "",
+    [string]$FirmwareVersion = "",
+    [string]$HardwareNotes = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,7 +39,13 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-& $RunMvpDemo -BaseUrl $BaseUrl -ReportFile $ReportFile
+& $RunMvpDemo `
+    -BaseUrl $BaseUrl `
+    -ReportFile $ReportFile `
+    -SupplierName $SupplierName `
+    -HardwareSampleId $HardwareSampleId `
+    -FirmwareVersion $FirmwareVersion `
+    -HardwareNotes $HardwareNotes
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

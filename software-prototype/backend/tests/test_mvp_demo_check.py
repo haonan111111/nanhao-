@@ -253,6 +253,10 @@ class MvpDemoCheckTests(unittest.TestCase):
         self.assertEqual(0, completed.returncode)
         self.assertIn("Run the MVP demo acceptance check.", completed.stdout)
         self.assertIn("--report-file", completed.stdout)
+        self.assertIn("--supplier-name", completed.stdout)
+        self.assertIn("--hardware-sample-id", completed.stdout)
+        self.assertIn("--firmware-version", completed.stdout)
+        self.assertIn("--hardware-notes", completed.stdout)
 
     def test_powershell_wrapper_exists(self) -> None:
         self.assertTrue(WRAPPER.exists(), "Run-MvpDemo.ps1 should exist")
@@ -263,6 +267,14 @@ class MvpDemoCheckTests(unittest.TestCase):
         self.assertIn("--base-url", content)
         self.assertIn("ReportFile", content)
         self.assertIn("--report-file", content)
+        self.assertIn("SupplierName", content)
+        self.assertIn("--supplier-name", content)
+        self.assertIn("HardwareSampleId", content)
+        self.assertIn("--hardware-sample-id", content)
+        self.assertIn("FirmwareVersion", content)
+        self.assertIn("--firmware-version", content)
+        self.assertIn("HardwareNotes", content)
+        self.assertIn("--hardware-notes", content)
 
     def test_run_demo_accepts_all_mvp_scenarios(self) -> None:
         demo = self.load_module()
@@ -300,6 +312,46 @@ class MvpDemoCheckTests(unittest.TestCase):
         self.assertEqual("CompanionPrototype/test", readiness["server_version"])
         self.assertEqual("ready", readiness["device_adapter_status"])
         self.assertEqual([], readiness["device_adapter_missing_config"])
+        self.assertEqual(
+            {
+                "schema_version": "mvp.hardware_sample.v1",
+                "adapter_type": "demo_adapter",
+                "supplier_name": None,
+                "hardware_sample_id": None,
+                "firmware_version": None,
+                "notes": None,
+            },
+            result["hardware_sample"],
+        )
+
+    def test_run_demo_records_supplier_sample_metadata(self) -> None:
+        demo = self.load_module()
+
+        result = demo.run_demo(
+            FakeMvpDemoClient(),
+            adapter=DemoAdapter(),
+            device_id="prototype-device",
+            limit=20,
+            sample_metadata={
+                "supplier_name": "  Vendor A  ",
+                "hardware_sample_id": " sample-001 ",
+                "firmware_version": " fw-0.3.1 ",
+                "notes": " first bench sample ",
+            },
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(
+            {
+                "schema_version": "mvp.hardware_sample.v1",
+                "adapter_type": "demo_adapter",
+                "supplier_name": "Vendor A",
+                "hardware_sample_id": "sample-001",
+                "firmware_version": "fw-0.3.1",
+                "notes": "first bench sample",
+            },
+            result["hardware_sample"],
+        )
 
     def test_write_report_creates_parent_directory_and_preserves_result(self) -> None:
         demo = self.load_module()
