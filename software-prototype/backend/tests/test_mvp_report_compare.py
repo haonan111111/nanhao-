@@ -1,0 +1,185 @@
+# -*- coding: utf-8 -*-
+"""Tests for MVP demo report comparison output."""
+
+from __future__ import annotations
+
+import csv
+import importlib.util
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+ROOT = BACKEND_DIR.parent
+SCRIPT = BACKEND_DIR / "tools" / "mvp_report_compare.py"
+WRAPPER = ROOT / "scripts" / "Compare-MvpReports.ps1"
+
+
+def make_report(
+    *,
+    ok: bool,
+    supplier_name: str,
+    sample_id: str,
+    firmware_version: str,
+    status: str,
+    failures: list[dict[str, str]],
+) -> dict[str, object]:
+    return {
+        "schema_version": "mvp.demo_check.v1",
+        "ok": ok,
+        "device_id": "prototype-device",
+        "adapter": "mock_device",
+        "hardware_sample": {
+            "schema_version": "mvp.hardware_sample.v1",
+            "adapter_type": "mock_device",
+            "supplier_name": supplier_name,
+            "hardware_sample_id": sample_id,
+            "firmware_version": firmware_version,
+            "notes": "bench sample",
+        },
+        "evaluation": {
+            "schema_version": "mvp.demo_evaluation.v1",
+            "status": status,
+            "total_scenarios": 5,
+            "passed_scenarios": 5 - len(failures),
+            "failed_scenarios": len(failures),
+            "pass_rate": round((5 - len(failures)) / 5, 4),
+            "failures": failures,
+        },
+        "scenarios": [
+            {
+                "name": "readiness_visibility",
+                "ok": True,
+                "server_version": "CompanionPrototype/0.6",
+                "device_adapter": "mock",
+                "device_adapter_status": "ready",
+            }
+        ],
+    }
+
+
+class MvpReportCompareTests(unittest.TestCase):
+    def load_module(self):
+        self.assertTrue(SCRIPT.exists(), "mvp_report_compare.py should exist")
+        spec = importlib.util.spec_from_file_location("mvp_report_compare", SCRIPT)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_cli_help_works_when_script_is_executed_by_path(self) -> None:
+        completed = subprocess.run(
+            [sys.executable, str(SCRIPT), "--help"],
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+        self.assertEqual(0, completed.returncode)
+        self.assertIn("Compare MVP demo reports.", completed.stdout)
+        self.assertIn("--reports-dir", completed.stdout)
+        self.assertIn("--format", completed.stdout)
+        self.assertIn("--output-file", completed.stdout)
+
+    def test_powershell_wrapper_exists(self) -> None:
+        self.assertTrue(WRAPPER.exists(), "Compare-MvpReports.ps1 should exist")
+        content = WRAPPER.read_text(encoding="utf-8")
+        self.assertIn("backend\\tools\\mvp_report_compare.py", content)
+        self.assertIn("Python 3.12", content)
+        self.assertIn("Do not continue with a fallback runtime", content)
+        self.assertIn("ReportsDir", content)
+        self.assertIn("--reports-dir", content)
+        self.assertIn("Format", content)
+        self.assertIn("--format", content)
+        self.assertIn("OutputFile", content)
+        self.assertIn("--output-file", content)
+
+    def test_build_comparison_flattens_supplier_and_failure_fields(self) -> None:
+        compare = self.load_module()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            pass_report = temp_path / "vendor-a.json"
+            blocked_report = temp_path / "vendor-b.json"
+            pass_report.write_text(
+                json.dumps(
+                    make_report(
+                        ok=True,
+                        supplier_name="Vendor A",
+                        sample_id="sample-a",
+                        firmware_version="fw-1",
+                        status="pass",
+                        failures=[],
+                    )
+                ),
+                encoding="utf-8",
+            )
+            blocked_report.write_text(
+                json.dumps(
+                    make_report(
+                        ok=False,
+                        supplier_name="Vendor B",
+                        sample_id="sample-b",
+                        firmware_version="fw-2",
+                        status="blocked",
+                        failures=[{"name": "reminder_creation", "error": "missing reminder_sync"}],
+                    )
+                ),
+                encoding="utf-8",
+            )
+
+            comparison = compare.build_comparison([temp_path])
+
+        self.assertEqual("mvp.report_compare.v1", comparison["schema_version"])
+        self.assertEqual(2, comparison["count"])
+        rows = comparison["items"]
+        self.assertEqual("Vendor A", rows[0]["supplier_name"])
+        self.assertEqual("sample-a", rows[0]["hardware_sample_id"])
+        self.assertEqual("pass", rows[0]["status"])
+        self.assertEqual("", rows[0]["failed_scenarios"])
+        self.assertEqual("Vendor B", rows[1]["supplier_name"])
+        self.assertEqual("fw-2", rows[1]["firmware_version"])
+        self.assertEqual("blocked", rows[1]["status"])
+        self.assertEqual("reminder_creation", rows[1]["failed_scenarios"])
+        self.assertEqual("missing reminder_sync", rows[1]["failure_errors"])
+
+    def test_render_csv_outputs_reviewable_rows(self) -> None:
+        compare = self.load_module()
+        comparison = {
+            "schema_version": "mvp.report_compare.v1",
+            "count": 1,
+            "items": [
+                {
+                    "source_file": "vendor-a.json",
+                    "ok": True,
+                    "status": "pass",
+                    "pass_rate": 1.0,
+                    "supplier_name": "Vendor A",
+                    "hardware_sample_id": "sample-a",
+                    "firmware_version": "fw-1",
+                    "adapter_type": "mock_device",
+                    "server_version": "CompanionPrototype/0.6",
+                    "device_adapter_status": "ready",
+                    "failed_scenarios": "",
+                    "failure_errors": "",
+                }
+            ],
+        }
+
+        output = compare.render_comparison(comparison, "csv")
+        rows = list(csv.DictReader(io.StringIO(output)))
+
+        self.assertEqual(1, len(rows))
+        self.assertEqual("Vendor A", rows[0]["supplier_name"])
+        self.assertEqual("sample-a", rows[0]["hardware_sample_id"])
+        self.assertEqual("pass", rows[0]["status"])
+
+
+if __name__ == "__main__":
+    unittest.main()

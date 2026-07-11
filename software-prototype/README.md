@@ -69,6 +69,15 @@ hardware samples without changing the pass/fail rules.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Run-MvpDemo.ps1" -SupplierName "Vendor A" -HardwareSampleId "sample-001" -FirmwareVersion "fw-0.3.1" -HardwareNotes "first bench sample"
 ```
 
+Compare multiple saved MVP demo reports:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Compare-MvpReports.ps1" -ReportsDir "C:\path\to\mvp-reports" -Format csv -OutputFile "C:\path\to\mvp-report-comparison.csv"
+```
+
+The comparison output can be `csv`, `json`, or `jsonl`. It includes supplier,
+sample, firmware, adapter, pass rate, and failed-scenario fields.
+
 Open `index.html` directly in a browser.
 
 No Node, build tool, or network access is required. A local Python 3.12 runtime
