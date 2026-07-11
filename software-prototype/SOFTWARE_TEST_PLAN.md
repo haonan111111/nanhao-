@@ -170,5 +170,8 @@ http://127.0.0.1:8787
 - `backend/tools/mock_device_runner.py` polls pending commands with its own `device_id`.
 - `backend/services/device_adapters/` defines the hardware adapter contract used by runner tools.
 - `AI_COMPANION_DEVICE_ADAPTER=mock` selects the current mock adapter; unsupported adapter names fail visibly.
+- `AI_COMPANION_DEVICE_ADAPTER=http` requires `AI_COMPANION_DEVICE_HTTP_BASE_URL` before it can execute commands.
+- The HTTP supplier adapter posts structured command JSON and only acknowledges when the supplier endpoint returns `ok: true`.
+- HTTP adapter transport errors, vendor failure responses, and unsupported adapter names must not leak token values.
 - Device runners acknowledge only commands whose adapter execution result sets `should_ack=true`.
-- Future SDK, HTTP/Wi-Fi, serial, BLE, or asset-playback hardware integrations must be added behind the adapter boundary.
+- Future SDK, serial, BLE, or asset-playback hardware integrations must be added behind the adapter boundary.

@@ -272,6 +272,7 @@ Adapter boundary:
 
 ```text
 backend/services/device_adapters/base.py
+backend/services/device_adapters/http.py
 backend/services/device_adapters/mock.py
 backend/services/device_adapters/factory.py
 ```
@@ -280,12 +281,26 @@ The backend server owns queueing, validation, TTL, retry limits, and ack
 tracking. The device adapter owns only local command execution. A real supplier
 integration should add a new adapter behind this boundary, for example:
 
-- SDK adapter: call a vendor SDK from `execute(command)`.
 - HTTP/Wi-Fi adapter: translate each command to the vendor's local HTTP API.
+- SDK adapter: call a vendor SDK from `execute(command)`.
 - Serial adapter: serialize commands to a whitelisted serial protocol.
 - Asset playback adapter: map commands to pre-rendered asset playback.
 
 Unsupported adapter names fail visibly instead of falling back to mock hardware.
+
+HTTP supplier adapter skeleton:
+
+```powershell
+$env:AI_COMPANION_DEVICE_ADAPTER="http"
+$env:AI_COMPANION_DEVICE_HTTP_BASE_URL="http://127.0.0.1:9000"
+$env:AI_COMPANION_DEVICE_HTTP_COMMAND_PATH="/commands/execute"
+$env:AI_COMPANION_DEVICE_HTTP_TOKEN="<optional-local-token>"
+```
+
+The HTTP adapter posts one command as JSON and acknowledges it only when the
+supplier endpoint returns JSON with `ok: true`. Missing base URL or unsupported
+adapter names fail visibly. Serial and SDK adapters are intentionally not
+enabled until a supplier protocol or SDK is available.
 
 For local hardware-loop simulation, run one polling cycle with:
 

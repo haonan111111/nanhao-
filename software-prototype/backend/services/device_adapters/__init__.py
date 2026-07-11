@@ -3,12 +3,14 @@
 
 from .base import DeviceAdapter, DeviceExecutionResult
 from .factory import DeviceAdapterConfigError, get_device_adapter
+from .http import HttpDeviceAdapter
 from .mock import MockDeviceAdapter
 
 __all__ = [
     "DeviceAdapter",
     "DeviceAdapterConfigError",
     "DeviceExecutionResult",
+    "HttpDeviceAdapter",
     "MockDeviceAdapter",
     "get_device_adapter",
 ]

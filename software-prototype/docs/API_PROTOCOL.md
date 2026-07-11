@@ -644,23 +644,29 @@ the device adapter boundary:
 
 ```text
 backend/services/device_adapters/base.py
+backend/services/device_adapters/http.py
 backend/services/device_adapters/mock.py
 backend/services/device_adapters/factory.py
 ```
 
 Rules:
 
-- `AI_COMPANION_DEVICE_ADAPTER=mock` is the default and only supported adapter
-  in this prototype stage.
+- `AI_COMPANION_DEVICE_ADAPTER=mock` is the default for local prototype testing.
+- `AI_COMPANION_DEVICE_ADAPTER=http` enables the supplier HTTP adapter only when
+  `AI_COMPANION_DEVICE_HTTP_BASE_URL` is configured.
+- The HTTP adapter posts one command JSON object to
+  `AI_COMPANION_DEVICE_HTTP_COMMAND_PATH`, default `/commands/execute`.
+- The supplier endpoint must return a JSON object. Only `{"ok": true}` is
+  treated as executable success and eligible for ack.
 - Unsupported adapter names fail visibly instead of falling back to mock
   hardware.
 - A device adapter executes exactly one queued command and returns an execution
   result with `success`, `should_ack`, `event_type`, and `detail`.
 - The runner acknowledges only commands whose adapter result sets
   `should_ack=true`.
-- Real hardware integrations must add a new adapter behind this boundary. SDK,
-  serial, BLE, Wi-Fi, HTTP, or asset-playback implementations must not bypass
-  command validation, TTL, retry, `device_id`, or ack rules.
+- SDK, serial, BLE, or asset-playback integrations must be added as new
+  adapters behind this boundary. They must not bypass command validation, TTL,
+  retry, `device_id`, or ack rules.
 
 ### End-to-End Smoke Check
 
@@ -673,7 +679,7 @@ POST /session/voice-message -> GET /device/commands/pending -> mock_device_runne
 
 It exits with an error if no commands are queued, command execution fails,
 commands remain pending after acknowledgement, or device events are missing.
-Both smoke tools accept `--adapter mock`; when omitted, they read
+Both smoke tools accept `--adapter mock` or `--adapter http`; when omitted, they read
 `AI_COMPANION_DEVICE_ADAPTER`.
 
 ## Compatibility Rule
