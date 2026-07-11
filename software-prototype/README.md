@@ -69,6 +69,15 @@ hardware samples without changing the pass/fail rules.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Run-MvpDemo.ps1" -SupplierName "Vendor A" -HardwareSampleId "sample-001" -FirmwareVersion "fw-0.3.1" -HardwareNotes "first bench sample"
 ```
 
+Recommended supplier-sample run with automatic report naming:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Run-MvpSample.ps1" -SupplierName "Vendor A" -HardwareSampleId "sample-001" -FirmwareVersion "fw-0.3.1" -HardwareNotes "first bench sample"
+```
+
+This writes a timestamped report under `runtime-data\mvp-reports` and keeps the
+supplier/sample/firmware fields inside the JSON report.
+
 Compare multiple saved MVP demo reports:
 
 ```powershell

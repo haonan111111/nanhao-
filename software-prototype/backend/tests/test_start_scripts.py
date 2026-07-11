@@ -101,6 +101,26 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("scripts\\Start-MvpDemo.ps1", content)
         self.assertIn("-OpenBrowser", content)
 
+    def test_mvp_sample_script_generates_traceable_report_path(self) -> None:
+        script = ROOT / "scripts" / "Run-MvpSample.ps1"
+
+        self.assertTrue(script.exists(), "Run-MvpSample.ps1 should exist")
+        content = script.read_text(encoding="utf-8")
+
+        self.assertIn("Start-MvpDemo.ps1", content)
+        self.assertIn("runtime-data\\mvp-reports", content)
+        self.assertIn("Get-Date -Format \"yyyyMMdd-HHmmss\"", content)
+        self.assertIn("ConvertTo-ReportPart", content)
+        self.assertIn("SupplierName is required", content)
+        self.assertIn("HardwareSampleId is required", content)
+        self.assertIn("-ReportFile", content)
+        self.assertIn("-SupplierName", content)
+        self.assertIn("-HardwareSampleId", content)
+        self.assertIn("-FirmwareVersion", content)
+        self.assertIn("-HardwareNotes", content)
+        self.assertIn("MVP sample report", content)
+        self.assertNotIn("@arguments", content)
+
 
 if __name__ == "__main__":
     unittest.main()
