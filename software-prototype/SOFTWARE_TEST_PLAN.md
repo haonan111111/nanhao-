@@ -125,8 +125,10 @@ http://127.0.0.1:8787
 - `/device/commands/pending` and `/device/commands/ack` support hardware-side command polling and execution acknowledgement.
 - `backend/tools/mock_device_runner.py` simulates one hardware polling cycle and verifies command acknowledgement behavior.
 - `backend/tools/e2e_smoke.py` validates the full voice-message to device-ack software loop against a running backend.
+- `backend/tools/mvp_demo_check.py` validates the repeatable MVP demo scenarios against a running backend: readiness visibility, homecoming wake, companion chat, reminder creation, and memory privacy.
 - `scripts/Check-Readiness.ps1` verifies Python 3.12, required files, port 8787, `/diagnostics`, diagnostics schema, and backend version before startup proceeds.
 - `scripts/Start-Prototype.ps1` runs the readiness gate, starts the backend, waits for health and diagnostics, and runs the end-to-end smoke check.
+- `scripts/Run-MvpDemo.ps1` wraps the MVP demo check with Python 3.12 verification and no fallback runtime.
 - `/diagnostics` and the frontend diagnostics panel expose provider, device adapter, queue, event, memory, and uptime status for local debugging.
 - `/policy` and the frontend safety policy panel expose privacy defaults, provider disclosure, and blocked/restricted capability boundaries.
 - `/providers/status` and the frontend provider readiness panel expose mock/real provider status, missing config, and real-AI claim readiness.
@@ -182,3 +184,12 @@ http://127.0.0.1:8787
 - HTTP adapter transport errors, vendor failure responses, and unsupported adapter names must not leak token values.
 - Device runners acknowledge only commands whose adapter execution result sets `should_ack=true`.
 - Future SDK, serial, BLE, or asset-playback hardware integrations must be added behind the adapter boundary.
+
+## MVP Demo Acceptance
+
+- The MVP demo check must pass before presenting the software as a repeatable demo build.
+- `readiness_visibility` requires `/health`, `/diagnostics`, `/policy`, `/providers/status`, and `/device/adapter/status` to be reachable and non-blocking.
+- `homecoming_wake` requires the homecoming prompt to produce `intent=homecoming`, `action=wake_and_wave`, and executable avatar/TTS commands.
+- `companion_chat` requires the emotional-support prompt to produce `intent=emotional_support`, `action=listen`, and executable avatar/TTS commands.
+- `reminder_creation` requires a reminder tool call, persisted reminder state, a `reminder_sync` command, and successful command acknowledgement.
+- `memory_privacy` requires full history to stay empty while disabled and to write only after explicit opt-in.

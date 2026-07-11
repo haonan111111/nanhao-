@@ -4,7 +4,7 @@
 
 From the current prototype state, the product has two finish lines:
 
-- Software MVP demo: about 4 major stages remain.
+- Software MVP demo: about 3 major stages remain.
 - Sellable, maintainable product: about 9 major stages remain.
 
 This roadmap treats "finished" as a safe, reliable, user-testable product, not only a visual demo.
@@ -26,11 +26,13 @@ This roadmap treats "finished" as a safe, reliable, user-testable product, not o
    - Define phone-to-device control protocol.
    - Validate command polling, acknowledgements, reconnects, and failures.
    - Keep local mock runner as regression test.
+   - Current progress: command polling, acknowledgement, adapter status, adapter probe, and the repeatable MVP demo check are implemented for the local mock loop.
 
 4. Persona and interaction MVP
    - Finalize one bounded target persona.
    - Implement homecoming, wake, idle, reminder, and simple memory flows.
    - Run repeated smoke tests with real user prompts.
+   - Current progress: a scripted MVP demo check now covers homecoming, companion chat, reminder creation, and memory privacy.
 
 ## Sellable Product Finish Line
 

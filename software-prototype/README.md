@@ -30,6 +30,16 @@ The startup script first runs the readiness gate, launches the backend, waits
 for `/health` and `/diagnostics`, runs the end-to-end smoke check, and prints
 the frontend URL.
 
+Run the MVP demo acceptance check against a running backend:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Run-MvpDemo.ps1"
+```
+
+It verifies five repeatable demo scenarios: readiness visibility, homecoming
+wake, companion chat, reminder creation, and memory privacy. The script exits
+non-zero if any scenario fails, and prints structured JSON for the result.
+
 Open `index.html` directly in a browser.
 
 No Node, build tool, or network access is required. A local Python 3.12 runtime
@@ -361,6 +371,12 @@ pymanager exec -3.12 "C:\Users\Administrator\Documents\New project\software-prot
 This sends a mock voice message, verifies device commands were queued, runs the
 mock device runner, checks that pending commands are acknowledged, and confirms
 device events were written.
+
+To validate the fuller MVP demo script against a running backend:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Run-MvpDemo.ps1"
+```
 
 ## Current Assumptions
 
