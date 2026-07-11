@@ -26,6 +26,21 @@ Or double-click:
 Start-Prototype.cmd
 ```
 
+Recommended demo-mode startup:
+
+```powershell
+& "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Start-MvpDemo.ps1" -OpenBrowser
+```
+
+Or double-click:
+
+```text
+Start-MvpDemo.cmd
+```
+
+Demo mode starts the backend, runs the MVP demo acceptance check, and opens the
+frontend only after the scripted demo scenarios pass.
+
 The startup script first runs the readiness gate, launches the backend, waits
 for `/health` and `/diagnostics`, runs the end-to-end smoke check, and prints
 the frontend URL.

@@ -129,6 +129,8 @@ http://127.0.0.1:8787
 - `scripts/Check-Readiness.ps1` verifies Python 3.12, required files, port 8787, `/diagnostics`, diagnostics schema, and backend version before startup proceeds.
 - `scripts/Start-Prototype.ps1` runs the readiness gate, starts the backend, waits for health and diagnostics, and runs the end-to-end smoke check.
 - `scripts/Run-MvpDemo.ps1` wraps the MVP demo check with Python 3.12 verification and no fallback runtime.
+- `scripts/Start-MvpDemo.ps1` starts the backend with readiness checks, runs the MVP demo check, and only then opens the frontend when requested.
+- `Start-MvpDemo.cmd` is the double-click entrypoint for a local demo session.
 - `/diagnostics` and the frontend diagnostics panel expose provider, device adapter, queue, event, memory, and uptime status for local debugging.
 - `/policy` and the frontend safety policy panel expose privacy defaults, provider disclosure, and blocked/restricted capability boundaries.
 - `/providers/status` and the frontend provider readiness panel expose mock/real provider status, missing config, and real-AI claim readiness.

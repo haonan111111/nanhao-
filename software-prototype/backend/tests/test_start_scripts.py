@@ -64,6 +64,36 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("scripts\\Start-Prototype.ps1", content)
         self.assertIn("-OpenBrowser", content)
 
+    def test_mvp_demo_start_script_runs_startup_then_demo_check(self) -> None:
+        script = ROOT / "scripts" / "Start-MvpDemo.ps1"
+
+        self.assertTrue(script.exists(), "Start-MvpDemo.ps1 should exist")
+        content = script.read_text(encoding="utf-8")
+
+        self.assertIn("Start-Prototype.ps1", content)
+        self.assertIn("Run-MvpDemo.ps1", content)
+        self.assertIn("-NoSmoke", content)
+        self.assertIn("MVP demo is ready", content)
+        self.assertIn("Start-Process", content)
+
+        start_index = content.index("Start-Prototype.ps1")
+        demo_index = content.index("Run-MvpDemo.ps1")
+        open_index = content.index("Start-Process")
+
+        self.assertLess(start_index, demo_index)
+        self.assertLess(demo_index, open_index)
+
+    def test_mvp_demo_cmd_wrapper_invokes_demo_start_script(self) -> None:
+        wrapper = ROOT / "Start-MvpDemo.cmd"
+
+        self.assertTrue(wrapper.exists(), "Start-MvpDemo.cmd should exist")
+        content = wrapper.read_text(encoding="utf-8")
+
+        self.assertIn("powershell.exe", content)
+        self.assertIn("ExecutionPolicy Bypass", content)
+        self.assertIn("scripts\\Start-MvpDemo.ps1", content)
+        self.assertIn("-OpenBrowser", content)
+
 
 if __name__ == "__main__":
     unittest.main()
