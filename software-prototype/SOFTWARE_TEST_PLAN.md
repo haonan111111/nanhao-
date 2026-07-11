@@ -127,9 +127,10 @@ http://127.0.0.1:8787
 - `backend/tools/e2e_smoke.py` validates the full voice-message to device-ack software loop against a running backend.
 - `scripts/Check-Readiness.ps1` verifies Python 3.12, required files, port 8787, `/diagnostics`, diagnostics schema, and backend version before startup proceeds.
 - `scripts/Start-Prototype.ps1` runs the readiness gate, starts the backend, waits for health and diagnostics, and runs the end-to-end smoke check.
-- `/diagnostics` and the frontend diagnostics panel expose provider, queue, event, memory, and uptime status for local debugging.
+- `/diagnostics` and the frontend diagnostics panel expose provider, device adapter, queue, event, memory, and uptime status for local debugging.
 - `/policy` and the frontend safety policy panel expose privacy defaults, provider disclosure, and blocked/restricted capability boundaries.
 - `/providers/status` and the frontend provider readiness panel expose mock/real provider status, missing config, and real-AI claim readiness.
+- `/device/adapter/status` exposes selected hardware adapter readiness, missing config, and unsupported adapter names without executing hardware commands.
 - Startup checks require both `/health` and `/diagnostics`, so an older backend on port 8787 is not mistaken for the current prototype.
 - Empty ASR input is rejected with `400`.
 - Real microphone recording and real speech recognition are still replacement points.
@@ -169,8 +170,10 @@ http://127.0.0.1:8787
 - `/device/commands/ack` rejects wrong-device acknowledgements without removing the other device's command.
 - `backend/tools/mock_device_runner.py` polls pending commands with its own `device_id`.
 - `backend/services/device_adapters/` defines the hardware adapter contract used by runner tools.
+- `backend/services/device_adapter_status.py` defines non-executing adapter readiness status used by diagnostics and `/device/adapter/status`.
 - `AI_COMPANION_DEVICE_ADAPTER=mock` selects the current mock adapter; unsupported adapter names fail visibly.
 - `AI_COMPANION_DEVICE_ADAPTER=http` requires `AI_COMPANION_DEVICE_HTTP_BASE_URL` before it can execute commands.
+- `/diagnostics` includes `device_adapter` and `device_adapter_readiness`, and the frontend diagnostics panel displays the selected adapter status.
 - `backend/tools/device_adapter_probe.py` probes the selected adapter through the same adapter factory.
 - `scripts/Probe-DeviceAdapter.ps1` wraps the probe with Python 3.12 verification and env-file loading.
 - Device adapter probing exits `0` for default mock, `2` for missing or unsupported adapter config, `3` when HTTP network probing is not explicitly allowed, and `4` for visible execution failure.

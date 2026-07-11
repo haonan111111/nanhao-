@@ -9,6 +9,7 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -16,7 +17,15 @@ from urllib.request import Request, urlopen
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
-from server import PrototypeHandler, STATE_FILE  # noqa: E402
+from server import PrototypeHandler, STATE_FILE, load_state  # noqa: E402
+
+
+class VanishingStateFile:
+    def exists(self) -> bool:
+        return True
+
+    def read_text(self, *, encoding: str) -> str:
+        raise FileNotFoundError("state file disappeared during read")
 
 
 class DiagnosticsApiTests(unittest.TestCase):
@@ -95,6 +104,13 @@ class DiagnosticsApiTests(unittest.TestCase):
         self.assertIn("/session/voice-message", data["endpoints"])
         self.assertIn("/device/commands/pending", data["endpoints"])
         self.assertIn("/diagnostics", data["endpoints"])
+
+    def test_load_state_handles_file_removed_between_exists_and_read(self) -> None:
+        with patch("server.STATE_FILE", VanishingStateFile()):
+            state = load_state()
+
+        self.assertIn("summaryMemory", state)
+        self.assertIn("deviceCommands", state)
 
 
 if __name__ == "__main__":

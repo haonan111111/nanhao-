@@ -151,11 +151,16 @@ function renderDiagnostics() {
   }
 
   const providers = diagnostics.providers || {};
+  const deviceAdapter = diagnostics.device_adapter_readiness || {};
   const counts = diagnostics.counts || {};
+  const adapterMissing = deviceAdapter.missing_config?.length
+    ? ` missing_config=${deviceAdapter.missing_config.join(", ")}`
+    : "";
   els.diagnosticsBadge.textContent = diagnostics.service || "ready";
   els.diagnosticsList.innerHTML = [
     ["Server", `${diagnostics.server_version || "unknown"} / ${diagnostics.uptime_seconds ?? 0}s`],
     ["Providers", `ASR ${providers.asr || "-"} · LLM ${providers.llm || "-"} · TTS ${providers.tts || "-"}`],
+    ["Device adapter", `${deviceAdapter.selected || diagnostics.device_adapter || "-"} / ${deviceAdapter.status || "unknown"}${adapterMissing}`],
     ["Queue", `${counts.pending_device_commands ?? 0} pending / ${counts.device_command_acks ?? 0} ack`],
     ["Events", `${counts.device_events ?? 0} device event(s)`],
     ["Memory", `${counts.summary_memory ?? 0} summary / full history ${diagnostics.state?.full_history_enabled ? "on" : "off"}`],

@@ -78,6 +78,16 @@ is not a product behavior contract.
       "can_claim_real_ai": false
     }
   },
+  "device_adapter": "mock",
+  "device_adapter_readiness": {
+    "selected": "mock",
+    "status": "ready",
+    "is_mock": true,
+    "required_config": [],
+    "missing_config": [],
+    "supported_adapters": ["http", "mock"],
+    "message": "Mock device adapter is available for local protocol testing only."
+  },
   "counts": {
     "summary_memory": 2,
     "full_history": 0,
@@ -220,6 +230,45 @@ Rules:
 - Unsupported provider names return `unsupported`.
 - Session APIs must return `503` when required providers are not ready.
 - Runtime failures from real providers must not silently fall back to mock success.
+
+## GET /device/adapter/status
+
+Device adapter readiness snapshot for hardware integration. It reports selected
+adapter configuration without executing hardware commands or exposing token
+values.
+
+### Response
+
+```json
+{
+  "schema_version": "device_adapter.status.v1",
+  "adapter": {
+    "selected": "http",
+    "status": "not_ready",
+    "is_mock": false,
+    "required_config": ["AI_COMPANION_DEVICE_HTTP_BASE_URL"],
+    "missing_config": ["AI_COMPANION_DEVICE_HTTP_BASE_URL"],
+    "supported_adapters": ["http", "mock"],
+    "message": "Real device adapter is selected but required configuration is missing."
+  },
+  "blocking": [
+    {
+      "selected": "http",
+      "status": "not_ready",
+      "missing_config": ["AI_COMPANION_DEVICE_HTTP_BASE_URL"],
+      "message": "Real device adapter is selected but required configuration is missing."
+    }
+  ]
+}
+```
+
+Rules:
+
+- `mock` is ready for local protocol testing only.
+- `http` is `not_ready` until `AI_COMPANION_DEVICE_HTTP_BASE_URL` is present.
+- Unsupported adapter names return `unsupported`.
+- This endpoint does not execute device commands and must not leak token values.
+- Use `backend/tools/device_adapter_probe.py` for explicit execution probing.
 
 ## POST /session/voice-message
 
@@ -647,6 +696,7 @@ backend/services/device_adapters/base.py
 backend/services/device_adapters/http.py
 backend/services/device_adapters/mock.py
 backend/services/device_adapters/factory.py
+backend/services/device_adapter_status.py
 ```
 
 Rules:

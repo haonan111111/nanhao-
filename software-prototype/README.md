@@ -231,12 +231,14 @@ For local debugging, the backend exposes:
 GET /diagnostics
 GET /policy
 GET /providers/status
+GET /device/adapter/status
 ```
 
 The frontend shows these in the diagnostics and safety policy panels. Use them
 to inspect selected providers, queue counts, event counts, memory state, uptime,
-available endpoints, mock disclosure, provider readiness, and capability
-boundaries. Do not use diagnostics fields to drive hardware behavior.
+available endpoints, mock disclosure, provider readiness, device adapter
+readiness, and capability boundaries. Do not use diagnostics fields to drive
+hardware behavior.
 
 The product roadmap is tracked in:
 
@@ -275,6 +277,7 @@ backend/services/device_adapters/base.py
 backend/services/device_adapters/http.py
 backend/services/device_adapters/mock.py
 backend/services/device_adapters/factory.py
+backend/services/device_adapter_status.py
 ```
 
 The backend server owns queueing, validation, TTL, retry limits, and ack
@@ -287,6 +290,16 @@ integration should add a new adapter behind this boundary, for example:
 - Asset playback adapter: map commands to pre-rendered asset playback.
 
 Unsupported adapter names fail visibly instead of falling back to mock hardware.
+
+Device adapter readiness:
+
+```text
+GET /device/adapter/status
+```
+
+This reports the selected adapter, required config, missing config, and
+supported adapter names without exposing token values. It checks configuration
+readiness only; use the probe command below for execution validation.
 
 HTTP supplier adapter skeleton:
 

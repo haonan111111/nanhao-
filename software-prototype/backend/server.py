@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 from services.asr import get_asr_provider
 from services.asr.mock import MockASRProvider
+from services.device_adapter_status import build_device_adapter_status
 from services.device_commands import (
     DEFAULT_COMMAND_TTL_MS,
     DEFAULT_MAX_ATTEMPTS,
@@ -39,6 +40,7 @@ ENDPOINTS = [
     "/diagnostics",
     "/policy",
     "/providers/status",
+    "/device/adapter/status",
     "/asr/transcribe",
     "/session/message",
     "/session/voice-message",
@@ -79,7 +81,7 @@ def load_state() -> dict[str, Any]:
         return json.loads(json.dumps(DEFAULT_STATE, ensure_ascii=False))
     try:
         return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+    except (FileNotFoundError, json.JSONDecodeError):
         return json.loads(json.dumps(DEFAULT_STATE, ensure_ascii=False))
 
 
@@ -537,6 +539,7 @@ def provider_runtime_error_payload(
 
 def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
     status = build_provider_status()
+    device_adapter_status = build_device_adapter_status()
     return {
         "schema_version": "diagnostics.v1",
         "service": "software-prototype",
@@ -549,6 +552,8 @@ def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
             "tts": provider_setting("AI_COMPANION_TTS_PROVIDER"),
         },
         "provider_readiness": status["providers"],
+        "device_adapter": device_adapter_status["adapter"]["selected"],
+        "device_adapter_readiness": device_adapter_status["adapter"],
         "counts": {
             "summary_memory": len(state.get("summaryMemory", [])),
             "full_history": len(state.get("fullHistory", [])),
@@ -671,6 +676,10 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/providers/status":
             json_response(self, build_provider_status())
+            return
+
+        if parsed.path == "/device/adapter/status":
+            json_response(self, build_device_adapter_status())
             return
 
         if parsed.path == "/memory/summary":

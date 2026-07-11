@@ -20,6 +20,8 @@ class FrontendDiagnosticsTests(unittest.TestCase):
         self.assertIn("/diagnostics", app)
         self.assertIn("syncDiagnostics", app)
         self.assertIn("renderDiagnostics", app)
+        self.assertIn("device_adapter_readiness", app)
+        self.assertIn("Device adapter", app)
 
 
 if __name__ == "__main__":
