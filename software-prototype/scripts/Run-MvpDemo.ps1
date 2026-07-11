@@ -2,7 +2,8 @@ param(
     [string]$BaseUrl = "http://127.0.0.1:8787",
     [string]$DeviceId = "prototype-device",
     [int]$Limit = 20,
-    [string]$Adapter = ""
+    [string]$Adapter = "",
+    [string]$ReportFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -71,6 +72,10 @@ $arguments = @($Demo, "--base-url", $BaseUrl, "--device-id", $DeviceId, "--limit
 if (-not [string]::IsNullOrWhiteSpace($Adapter)) {
     $arguments += "--adapter"
     $arguments += $Adapter
+}
+if (-not [string]::IsNullOrWhiteSpace($ReportFile)) {
+    $arguments += "--report-file"
+    $arguments += $ReportFile
 }
 
 & $python @arguments

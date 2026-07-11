@@ -74,6 +74,9 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("Run-MvpDemo.ps1", content)
         self.assertIn("-NoSmoke", content)
         self.assertIn("MVP demo is ready", content)
+        self.assertIn("ReportFile", content)
+        self.assertIn("runtime-data", content)
+        self.assertIn("MVP demo report", content)
         self.assertIn("Start-Process", content)
 
         start_index = content.index("Start-Prototype.ps1")

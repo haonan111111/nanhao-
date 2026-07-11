@@ -1,6 +1,7 @@
 param(
     [switch]$OpenBrowser,
-    [string]$BaseUrl = "http://127.0.0.1:8787"
+    [string]$BaseUrl = "http://127.0.0.1:8787",
+    [string]$ReportFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -8,6 +9,7 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $StartPrototype = Join-Path $PSScriptRoot "Start-Prototype.ps1"
 $RunMvpDemo = Join-Path $PSScriptRoot "Run-MvpDemo.ps1"
+$DefaultReportFile = Join-Path $Root "runtime-data\mvp-demo-report.json"
 
 function Fail-MvpDemoStartup {
     param([string]$Message)
@@ -24,12 +26,16 @@ if (-not (Test-Path -LiteralPath $RunMvpDemo)) {
     Fail-MvpDemoStartup "Run-MvpDemo.ps1 is missing at $RunMvpDemo"
 }
 
+if ([string]::IsNullOrWhiteSpace($ReportFile)) {
+    $ReportFile = $DefaultReportFile
+}
+
 & $StartPrototype -NoSmoke
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-& $RunMvpDemo -BaseUrl $BaseUrl
+& $RunMvpDemo -BaseUrl $BaseUrl -ReportFile $ReportFile
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
@@ -38,6 +44,9 @@ $frontendUrl = "$BaseUrl/index.html"
 Write-Host ""
 Write-Host "MVP demo is ready:"
 Write-Host $frontendUrl
+Write-Host ""
+Write-Host "MVP demo report:"
+Write-Host $ReportFile
 Write-Host ""
 Write-Host "Checked scenarios:"
 Write-Host "- readiness visibility"

@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -249,6 +251,7 @@ class MvpDemoCheckTests(unittest.TestCase):
 
         self.assertEqual(0, completed.returncode)
         self.assertIn("Run the MVP demo acceptance check.", completed.stdout)
+        self.assertIn("--report-file", completed.stdout)
 
     def test_powershell_wrapper_exists(self) -> None:
         self.assertTrue(WRAPPER.exists(), "Run-MvpDemo.ps1 should exist")
@@ -257,6 +260,8 @@ class MvpDemoCheckTests(unittest.TestCase):
         self.assertIn("Python 3.12", content)
         self.assertIn("Do not continue with a fallback runtime", content)
         self.assertIn("--base-url", content)
+        self.assertIn("ReportFile", content)
+        self.assertIn("--report-file", content)
 
     def test_run_demo_accepts_all_mvp_scenarios(self) -> None:
         demo = self.load_module()
@@ -277,6 +282,32 @@ class MvpDemoCheckTests(unittest.TestCase):
             scenario_names,
         )
         self.assertTrue(all(scenario["ok"] for scenario in result["scenarios"]))
+
+    def test_write_report_creates_parent_directory_and_preserves_result(self) -> None:
+        demo = self.load_module()
+        result = demo.run_demo(FakeMvpDemoClient(), adapter=DemoAdapter(), device_id="prototype-device", limit=20)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "nested" / "mvp-demo-report.json"
+
+            returned_path = demo.write_report(result, report_path)
+
+            self.assertEqual(report_path, returned_path)
+            self.assertTrue(report_path.exists())
+            saved = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(result, saved)
+            self.assertEqual("mvp.demo_check.v1", saved["schema_version"])
+            self.assertTrue(saved["ok"])
+            self.assertEqual(
+                [
+                    "readiness_visibility",
+                    "homecoming_wake",
+                    "companion_chat",
+                    "reminder_creation",
+                    "memory_privacy",
+                ],
+                [scenario["name"] for scenario in saved["scenarios"]],
+            )
 
     def test_run_demo_fails_when_provider_or_adapter_status_blocks_demo(self) -> None:
         demo = self.load_module()

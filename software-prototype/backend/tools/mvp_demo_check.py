@@ -399,12 +399,20 @@ def run_demo(
     }
 
 
+def write_report(result: dict[str, Any], report_file: str | Path) -> Path:
+    report_path = Path(report_file)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return report_path
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the MVP demo acceptance check.")
     parser.add_argument("--base-url", default="http://127.0.0.1:8787")
     parser.add_argument("--device-id", default="prototype-device")
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--adapter", default=None)
+    parser.add_argument("--report-file", default="")
     return parser
 
 
@@ -421,6 +429,10 @@ def main(argv: list[str] | None = None) -> int:
             "error": f"{type(exc).__name__}: {exc}",
             "hint": "Start the prototype backend before running the MVP demo check.",
         }
+    if args.report_file:
+        report_path = Path(args.report_file)
+        result["report_file"] = str(report_path)
+        write_report(result, report_path)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result.get("ok") is True else 1
 

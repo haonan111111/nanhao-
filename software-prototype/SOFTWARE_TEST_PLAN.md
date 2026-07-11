@@ -128,8 +128,8 @@ http://127.0.0.1:8787
 - `backend/tools/mvp_demo_check.py` validates the repeatable MVP demo scenarios against a running backend: readiness visibility, homecoming wake, companion chat, reminder creation, and memory privacy.
 - `scripts/Check-Readiness.ps1` verifies Python 3.12, required files, port 8787, `/diagnostics`, diagnostics schema, and backend version before startup proceeds.
 - `scripts/Start-Prototype.ps1` runs the readiness gate, starts the backend, waits for health and diagnostics, and runs the end-to-end smoke check.
-- `scripts/Run-MvpDemo.ps1` wraps the MVP demo check with Python 3.12 verification and no fallback runtime.
-- `scripts/Start-MvpDemo.ps1` starts the backend with readiness checks, runs the MVP demo check, and only then opens the frontend when requested.
+- `scripts/Run-MvpDemo.ps1` wraps the MVP demo check with Python 3.12 verification, no fallback runtime, and optional JSON report output.
+- `scripts/Start-MvpDemo.ps1` starts the backend with readiness checks, runs the MVP demo check, writes the demo report, and only then opens the frontend when requested.
 - `Start-MvpDemo.cmd` is the double-click entrypoint for a local demo session.
 - `/diagnostics` and the frontend diagnostics panel expose provider, device adapter, queue, event, memory, and uptime status for local debugging.
 - `/policy` and the frontend safety policy panel expose privacy defaults, provider disclosure, and blocked/restricted capability boundaries.
@@ -195,3 +195,4 @@ http://127.0.0.1:8787
 - `companion_chat` requires the emotional-support prompt to produce `intent=emotional_support`, `action=listen`, and executable avatar/TTS commands.
 - `reminder_creation` requires a reminder tool call, persisted reminder state, a `reminder_sync` command, and successful command acknowledgement.
 - `memory_privacy` requires full history to stay empty while disabled and to write only after explicit opt-in.
+- Demo report output must preserve the same structured `mvp.demo_check.v1` result that is printed to the console, and the startup flow must default it to `runtime-data\mvp-demo-report.json`.

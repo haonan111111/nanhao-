@@ -40,6 +40,9 @@ Start-MvpDemo.cmd
 
 Demo mode starts the backend, runs the MVP demo acceptance check, and opens the
 frontend only after the scripted demo scenarios pass.
+It also writes a JSON result report to `runtime-data\mvp-demo-report.json` by
+default. Pass `-ReportFile "C:\path\to\mvp-demo-report.json"` to choose a
+different report location.
 
 The startup script first runs the readiness gate, launches the backend, waits
 for `/health` and `/diagnostics`, runs the end-to-end smoke check, and prints
@@ -54,6 +57,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\
 It verifies five repeatable demo scenarios: readiness visibility, homecoming
 wake, companion chat, reminder creation, and memory privacy. The script exits
 non-zero if any scenario fails, and prints structured JSON for the result.
+Use `-ReportFile "C:\path\to\mvp-demo-report.json"` to save the same result as a
+reviewable artifact.
 
 Open `index.html` directly in a browser.
 
@@ -392,6 +397,9 @@ To validate the fuller MVP demo script against a running backend:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Run-MvpDemo.ps1"
 ```
+
+Add `-ReportFile "C:\path\to\mvp-demo-report.json"` when you need a saved JSON
+record for supplier or internal review.
 
 ## Current Assumptions
 
