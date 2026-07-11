@@ -195,4 +195,4 @@ http://127.0.0.1:8787
 - `companion_chat` requires the emotional-support prompt to produce `intent=emotional_support`, `action=listen`, and executable avatar/TTS commands.
 - `reminder_creation` requires a reminder tool call, persisted reminder state, a `reminder_sync` command, and successful command acknowledgement.
 - `memory_privacy` requires full history to stay empty while disabled and to write only after explicit opt-in.
-- Demo report output must preserve the same structured `mvp.demo_check.v1` result that is printed to the console, and the startup flow must default it to `runtime-data\mvp-demo-report.json`.
+- Demo report output must preserve the same structured `mvp.demo_check.v1` result that is printed to the console, include an `mvp.demo_evaluation.v1` pass-rate and failure summary, and default to `runtime-data\mvp-demo-report.json` in the startup flow.

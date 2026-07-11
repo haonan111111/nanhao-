@@ -53,6 +53,7 @@ class FakeMvpDemoClient:
         return {
             "schema_version": "diagnostics.v1",
             "service": "software-prototype",
+            "server_version": "CompanionPrototype/test",
             "provider_readiness": {
                 "llm": {"status": "ready"},
                 "asr": {"status": "ready"},
@@ -282,6 +283,23 @@ class MvpDemoCheckTests(unittest.TestCase):
             scenario_names,
         )
         self.assertTrue(all(scenario["ok"] for scenario in result["scenarios"]))
+        self.assertEqual(
+            {
+                "schema_version": "mvp.demo_evaluation.v1",
+                "status": "pass",
+                "total_scenarios": 5,
+                "passed_scenarios": 5,
+                "failed_scenarios": 0,
+                "pass_rate": 1.0,
+                "failures": [],
+            },
+            result["evaluation"],
+        )
+
+        readiness = result["scenarios"][0]
+        self.assertEqual("CompanionPrototype/test", readiness["server_version"])
+        self.assertEqual("ready", readiness["device_adapter_status"])
+        self.assertEqual([], readiness["device_adapter_missing_config"])
 
     def test_write_report_creates_parent_directory_and_preserves_result(self) -> None:
         demo = self.load_module()
@@ -324,6 +342,12 @@ class MvpDemoCheckTests(unittest.TestCase):
         self.assertEqual("readiness_visibility", readiness["name"])
         self.assertFalse(readiness["ok"])
         self.assertIn("blocking", readiness["error"])
+        self.assertEqual("blocked", result["evaluation"]["status"])
+        self.assertEqual(5, result["evaluation"]["total_scenarios"])
+        self.assertEqual(4, result["evaluation"]["passed_scenarios"])
+        self.assertEqual(1, result["evaluation"]["failed_scenarios"])
+        self.assertEqual("readiness_visibility", result["evaluation"]["failures"][0]["name"])
+        self.assertIn("blocking", result["evaluation"]["failures"][0]["error"])
 
 
 if __name__ == "__main__":

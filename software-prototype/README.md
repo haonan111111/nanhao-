@@ -57,6 +57,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\
 It verifies five repeatable demo scenarios: readiness visibility, homecoming
 wake, companion chat, reminder creation, and memory privacy. The script exits
 non-zero if any scenario fails, and prints structured JSON for the result.
+The JSON includes an `evaluation` summary with pass/blocked status, scenario
+counts, pass rate, and failed-scenario errors for review.
 Use `-ReportFile "C:\path\to\mvp-demo-report.json"` to save the same result as a
 reviewable artifact.
 

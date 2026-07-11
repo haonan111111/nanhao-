@@ -185,9 +185,15 @@ def scenario_readiness_visibility(client: MvpDemoClient) -> dict[str, Any]:
 
     provider_details = providers.get("providers", {})
     adapter_detail = adapter.get("adapter", {})
+    missing_config = adapter_detail.get("missing_config", []) if isinstance(adapter_detail, dict) else []
+    if not isinstance(missing_config, list):
+        missing_config = []
     return {
+        "server_version": diagnostics.get("server_version"),
         "providers": sorted(provider_details) if isinstance(provider_details, dict) else [],
         "device_adapter": adapter_detail.get("selected") if isinstance(adapter_detail, dict) else None,
+        "device_adapter_status": adapter_detail.get("status") if isinstance(adapter_detail, dict) else None,
+        "device_adapter_missing_config": missing_config,
         "mock_disclosure_required": bool(providers.get("mock_disclosure_required", False)),
     }
 
@@ -366,6 +372,28 @@ def _run_named(name: str, callback: Any) -> dict[str, Any]:
     return {"name": name, "ok": True, **details}
 
 
+def build_evaluation(scenarios: list[dict[str, Any]]) -> dict[str, Any]:
+    failures = [
+        {
+            "name": str(scenario.get("name", "unknown")),
+            "error": str(scenario.get("error", "unknown error")),
+        }
+        for scenario in scenarios
+        if scenario.get("ok") is not True
+    ]
+    total = len(scenarios)
+    passed = total - len(failures)
+    return {
+        "schema_version": "mvp.demo_evaluation.v1",
+        "status": "pass" if not failures else "blocked",
+        "total_scenarios": total,
+        "passed_scenarios": passed,
+        "failed_scenarios": len(failures),
+        "pass_rate": round(passed / total, 4) if total else 0.0,
+        "failures": failures,
+    }
+
+
 def run_demo(
     client: MvpDemoClient,
     *,
@@ -390,11 +418,13 @@ def run_demo(
         ),
         _run_named("memory_privacy", lambda: scenario_memory_privacy(client)),
     ]
+    evaluation = build_evaluation(scenarios)
     return {
         "schema_version": "mvp.demo_check.v1",
-        "ok": all(scenario["ok"] for scenario in scenarios),
+        "ok": evaluation["status"] == "pass",
         "device_id": device_id,
         "adapter": adapter.name,
+        "evaluation": evaluation,
         "scenarios": scenarios,
     }
 
