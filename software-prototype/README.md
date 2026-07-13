@@ -77,6 +77,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\
 
 This writes a timestamped report under `runtime-data\mvp-reports` and keeps the
 supplier/sample/firmware fields inside the JSON report.
+Add `-UpdateComparison` to refresh `runtime-data\mvp-report-comparison.csv`
+after the sample run, or pass `-ComparisonFile "C:\path\to\comparison.csv"` to
+choose the comparison output path.
 
 Compare multiple saved MVP demo reports:
 

@@ -119,6 +119,12 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("-FirmwareVersion", content)
         self.assertIn("-HardwareNotes", content)
         self.assertIn("MVP sample report", content)
+        self.assertIn("Compare-MvpReports.ps1", content)
+        self.assertIn("UpdateComparison", content)
+        self.assertIn("ComparisonFile", content)
+        self.assertIn("mvp-report-comparison.csv", content)
+        self.assertIn("-OutputFile", content)
+        self.assertIn("MVP comparison report", content)
         self.assertNotIn("@arguments", content)
 
 

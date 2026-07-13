@@ -4,17 +4,23 @@ param(
     [string]$FirmwareVersion = "",
     [string]$HardwareNotes = "",
     [string]$ReportsDir = "",
+    [string]$ComparisonFile = "",
     [string]$BaseUrl = "http://127.0.0.1:8787",
-    [switch]$OpenBrowser
+    [switch]$OpenBrowser,
+    [switch]$UpdateComparison
 )
 
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
 $StartMvpDemo = Join-Path $PSScriptRoot "Start-MvpDemo.ps1"
+$CompareMvpReports = Join-Path $PSScriptRoot "Compare-MvpReports.ps1"
 
 if ([string]::IsNullOrWhiteSpace($ReportsDir)) {
     $ReportsDir = Join-Path $Root "runtime-data\mvp-reports"
+}
+if ([string]::IsNullOrWhiteSpace($ComparisonFile)) {
+    $ComparisonFile = Join-Path $Root "runtime-data\mvp-report-comparison.csv"
 }
 
 function Fail-MvpSample {
@@ -58,6 +64,10 @@ if ([string]::IsNullOrWhiteSpace($HardwareSampleId)) {
 
 if (-not (Test-Path -LiteralPath $StartMvpDemo)) {
     Fail-MvpSample "Start-MvpDemo.ps1 is missing at $StartMvpDemo"
+}
+
+if ($UpdateComparison -and -not (Test-Path -LiteralPath $CompareMvpReports)) {
+    Fail-MvpSample "Compare-MvpReports.ps1 is missing at $CompareMvpReports"
 }
 
 New-Item -ItemType Directory -Force -Path $ReportsDir | Out-Null
@@ -107,5 +117,19 @@ Write-Host ""
 Write-Host "MVP sample report:"
 Write-Host $reportFile
 Write-Host ""
-Write-Host "Compare all sample reports:"
-Write-Host "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\Compare-MvpReports.ps1`" -ReportsDir `"$ReportsDir`" -Format csv"
+if ($UpdateComparison) {
+    & $CompareMvpReports `
+        -ReportsDir $ReportsDir `
+        -Format csv `
+        -OutputFile $ComparisonFile
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+
+    Write-Host "MVP comparison report:"
+    Write-Host $ComparisonFile
+}
+else {
+    Write-Host "Compare all sample reports:"
+    Write-Host "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\Compare-MvpReports.ps1`" -ReportsDir `"$ReportsDir`" -Format csv"
+}

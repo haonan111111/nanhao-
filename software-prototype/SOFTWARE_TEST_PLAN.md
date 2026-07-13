@@ -130,7 +130,7 @@ http://127.0.0.1:8787
 - `scripts/Start-Prototype.ps1` runs the readiness gate, starts the backend, waits for health and diagnostics, and runs the end-to-end smoke check.
 - `scripts/Run-MvpDemo.ps1` wraps the MVP demo check with Python 3.12 verification, no fallback runtime, and optional JSON report output.
 - `scripts/Start-MvpDemo.ps1` starts the backend with readiness checks, runs the MVP demo check, writes the demo report, and only then opens the frontend when requested.
-- `scripts/Run-MvpSample.ps1` runs a supplier sample demo with required supplier/sample identifiers and writes a timestamped report under `runtime-data\mvp-reports`.
+- `scripts/Run-MvpSample.ps1` runs a supplier sample demo with required supplier/sample identifiers, writes a timestamped report under `runtime-data\mvp-reports`, and can refresh the comparison CSV when requested.
 - `scripts/Compare-MvpReports.ps1` compares saved MVP demo reports as CSV, JSON, or JSONL for supplier/sample review.
 - `Start-MvpDemo.cmd` is the double-click entrypoint for a local demo session.
 - `/diagnostics` and the frontend diagnostics panel expose provider, device adapter, queue, event, memory, and uptime status for local debugging.
@@ -200,4 +200,5 @@ http://127.0.0.1:8787
 - Demo report output must preserve the same structured `mvp.demo_check.v1` result that is printed to the console, include an `mvp.demo_evaluation.v1` pass-rate and failure summary, and default to `runtime-data\mvp-demo-report.json` in the startup flow.
 - Supplier/sample metadata must be recorded under `mvp.hardware_sample.v1` for traceability, but must not change the MVP pass/fail decision.
 - Sample-run report filenames must include a timestamp plus sanitized supplier/sample identifiers so repeated runs do not overwrite earlier evidence.
+- Sample-run comparison refresh must reuse `Compare-MvpReports.ps1` and write a CSV only when explicitly requested.
 - Report comparison output must use saved MVP demo reports only and flatten supplier/sample, firmware, adapter, pass-rate, and failure fields without changing the source report files.
