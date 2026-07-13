@@ -131,11 +131,17 @@ def sample_run_status(report_status: str, test_record: Any) -> str:
         return "needs_review"
     if test_record.get("test_location") is not None and not _non_empty_text(test_record.get("test_location")):
         return "needs_review"
-    if test_record.get("test_purpose") not in {"supplier_sample", "regression", "comparison", "other"}:
+    test_purpose = test_record.get("test_purpose")
+    if not isinstance(test_purpose, str) or test_purpose not in {
+        "supplier_sample",
+        "regression",
+        "comparison",
+        "other",
+    }:
         return "needs_review"
     if test_record.get("test_notes") is not None and not _non_empty_text(test_record.get("test_notes")):
         return "needs_review"
-    if test_record.get("test_purpose") == "other" and not _non_empty_text(test_record.get("test_notes")):
+    if test_purpose == "other" and not _non_empty_text(test_record.get("test_notes")):
         return "needs_review"
     if test_record.get("review_status") != "not_flagged":
         return "needs_review"

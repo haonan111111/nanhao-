@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -23,9 +26,22 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("sample_run_status", content)
         self.assertIn("\u4e0d\u4ee3\u8868\u6574\u673a\u91c7\u8d2d\u9a8c\u6536\u901a\u8fc7", content)
         self.assertIn("\u4e0d\u5f97\u5728\u53c2\u6570\u3001\u5907\u6ce8\u3001\u62a5\u544a\u6216\u622a\u56fe\u4e2d\u5199\u5165", content)
-        self.assertIn("\u81ea\u52a8\u573a\u666f\u6216\u8f6f\u4ef6\u94fe\u8def\u5931\u8d25", content)
-        self.assertIn("\u5b8c\u6574\u3001\u8bed\u4e49\u6709\u6548\u3001\u672a\u6807\u8bb0\u7684 `mvp.sample_test_record.v1`", content)
-        self.assertIn("\u4eba\u5de5\u6807\u8bb0\u95ee\u9898\uff0c\u6216\u8bb0\u5f55\u7f3a\u5931\u3001\u4e0d\u5b8c\u6574\u3001\u683c\u5f0f\u6216\u8bed\u4e49\u65e0\u6548", content)
+        normalized_lines = {line.strip() for line in content.splitlines()}
+        expected_status_rows = {
+            "| `pass` | 自动场景通过且存在完整、语义有效、未标记的 `mvp.sample_test_record.v1` | 进入负责人硬件评审，不自动采购 |",
+            "| `blocked` | 自动场景或软件链路失败 | 修复或复测 |",
+            "| `needs_review` | 人工标记问题，或记录缺失、不完整、格式或语义无效 | 查看复核说明和证据后决定复测 |",
+        }
+        self.assertTrue(expected_status_rows.issubset(normalized_lines))
+
+    def test_supplier_sample_docs_identify_formal_and_lower_level_entrypoints(self) -> None:
+        for document_name in ("README.md", "SOFTWARE_TEST_PLAN.md"):
+            with self.subTest(document_name=document_name):
+                content = (ROOT / document_name).read_text(encoding="utf-8")
+                self.assertIn("Run-MvpSample.ps1", content)
+                self.assertIn("TestOperator", content)
+                self.assertIn("non-formal lower-level entrypoint", content)
+                self.assertIn("needs_review", content)
 
     def test_readiness_script_defines_product_grade_startup_checks(self) -> None:
         script = ROOT / "scripts" / "Check-Readiness.ps1"
@@ -181,6 +197,99 @@ class StartScriptTests(unittest.TestCase):
             check=False,
         )
 
+    def run_sample_with_start_stub(self, *, open_browser: bool) -> dict[str, object]:
+        source = ROOT / "scripts" / "Run-MvpSample.ps1"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            scripts_dir = temp_root / "scripts"
+            scripts_dir.mkdir()
+            sample_script = scripts_dir / source.name
+            sample_script.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+            capture_file = temp_root / "captured-arguments.json"
+            start_stub = scripts_dir / "Start-MvpDemo.ps1"
+            start_stub.write_text(
+                """param(
+    [switch]$OpenBrowser,
+    [string]$BaseUrl,
+    [string]$ReportFile,
+    [string]$SupplierName,
+    [string]$HardwareSampleId,
+    [string]$FirmwareVersion,
+    [string]$TestBatchId,
+    [string]$HardwareNotes,
+    [string]$TestOperator,
+    [string]$TestLocation,
+    [string]$TestPurpose,
+    [string]$TestNotes,
+    [string]$ReviewStatus,
+    [string]$ReviewNotes
+)
+[ordered]@{
+    OpenBrowser = $OpenBrowser.IsPresent
+    BaseUrl = $BaseUrl
+    SupplierName = $SupplierName
+    HardwareSampleId = $HardwareSampleId
+    FirmwareVersion = $FirmwareVersion
+    TestBatchId = $TestBatchId
+    HardwareNotes = $HardwareNotes
+    TestOperator = $TestOperator
+    TestLocation = $TestLocation
+    TestPurpose = $TestPurpose
+    TestNotes = $TestNotes
+    ReviewStatus = $ReviewStatus
+    ReviewNotes = $ReviewNotes
+} | ConvertTo-Json -Compress | Set-Content -LiteralPath $env:MVP_SAMPLE_CAPTURE_FILE -Encoding utf8
+exit 0
+""",
+                encoding="utf-8",
+            )
+            environment = os.environ.copy()
+            environment["MVP_SAMPLE_CAPTURE_FILE"] = str(capture_file)
+            arguments = [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(sample_script),
+                "-SupplierName",
+                "Vendor A",
+                "-HardwareSampleId",
+                "sample-001",
+                "-FirmwareVersion",
+                "fw-0.3.1",
+                "-TestBatchId",
+                "batch-202607",
+                "-HardwareNotes",
+                "first bench sample",
+                "-TestOperator",
+                "QA One",
+                "-TestLocation",
+                "Bench 3",
+                "-TestPurpose",
+                "comparison",
+                "-TestNotes",
+                "side-by-side run",
+                "-ReviewStatus",
+                "needs_review",
+                "-ReviewNotes",
+                "display flicker",
+                "-ReportsDir",
+                str(temp_root / "reports"),
+            ]
+            if open_browser:
+                arguments.append("-OpenBrowser")
+            completed = subprocess.run(
+                arguments,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                env=environment,
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            return json.loads(capture_file.read_text(encoding="utf-8-sig"))
+
     def test_mvp_sample_requires_test_operator_before_startup(self) -> None:
         completed = self.run_sample_script(
             "-SupplierName", "Vendor A", "-HardwareSampleId", "sample-001"
@@ -207,6 +316,50 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("ReviewNotes is required", review.stderr)
         self.assertNotEqual(0, purpose.returncode)
         self.assertIn("TestNotes is required", purpose.stderr)
+
+    def test_mvp_sample_forwards_sample_context_to_start_script(self) -> None:
+        for open_browser in (False, True):
+            with self.subTest(open_browser=open_browser):
+                captured = self.run_sample_with_start_stub(open_browser=open_browser)
+                self.assertEqual(open_browser, captured["OpenBrowser"])
+                self.assertEqual("Vendor A", captured["SupplierName"])
+                self.assertEqual("sample-001", captured["HardwareSampleId"])
+                self.assertEqual("fw-0.3.1", captured["FirmwareVersion"])
+                self.assertEqual("batch-202607", captured["TestBatchId"])
+                self.assertEqual("first bench sample", captured["HardwareNotes"])
+                self.assertEqual("QA One", captured["TestOperator"])
+                self.assertEqual("Bench 3", captured["TestLocation"])
+                self.assertEqual("comparison", captured["TestPurpose"])
+                self.assertEqual("side-by-side run", captured["TestNotes"])
+                self.assertEqual("needs_review", captured["ReviewStatus"])
+                self.assertEqual("display flicker", captured["ReviewNotes"])
+
+    def test_run_mvp_demo_normalizes_uppercase_test_purpose_before_python(self) -> None:
+        script = ROOT / "scripts" / "Run-MvpDemo.ps1"
+        completed = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(script),
+                "-BaseUrl",
+                "http://127.0.0.1:1",
+                "-TestPurpose",
+                "OTHER",
+                "-TestNotes",
+                "manual review case",
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+
+        self.assertEqual(1, completed.returncode, completed.stderr)
+        self.assertIn('\"test_purpose\": \"other\"', completed.stdout)
+        self.assertNotIn("invalid choice", completed.stderr)
 
 
 if __name__ == "__main__":

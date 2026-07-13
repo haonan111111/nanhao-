@@ -69,6 +69,21 @@ def make_report(
     return report
 
 
+def valid_test_record(**overrides: object) -> dict[str, object]:
+    record: dict[str, object] = {
+        "schema_version": "mvp.sample_test_record.v1",
+        "tested_at": "2026-07-13T10:30:00+08:00",
+        "test_operator": "QA One",
+        "test_location": "Bench 3",
+        "test_purpose": "comparison",
+        "test_notes": "side-by-side run",
+        "review_status": "not_flagged",
+        "review_notes": None,
+    }
+    record.update(overrides)
+    return record
+
+
 class MvpReportCompareTests(unittest.TestCase):
     def load_module(self):
         self.assertTrue(SCRIPT.exists(), "mvp_report_compare.py should exist")
@@ -207,16 +222,7 @@ class MvpReportCompareTests(unittest.TestCase):
 
     def test_sample_run_status_requires_complete_semantically_valid_record(self) -> None:
         compare = self.load_module()
-        valid_record = {
-            "schema_version": "mvp.sample_test_record.v1",
-            "tested_at": "2026-07-13T10:30:00+08:00",
-            "test_operator": "QA One",
-            "test_location": "Bench 3",
-            "test_purpose": "comparison",
-            "test_notes": "side-by-side run",
-            "review_status": "not_flagged",
-            "review_notes": None,
-        }
+        valid_record = valid_test_record()
 
         invalid_records = [
             {**valid_record, "tested_at": None},
@@ -242,6 +248,57 @@ class MvpReportCompareTests(unittest.TestCase):
                 )
 
         self.assertEqual("pass", compare.sample_run_status("pass", valid_record))
+
+    def test_build_comparison_marks_malformed_test_purposes_needs_review(self) -> None:
+        compare = self.load_module()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            malformed_purposes = ([], {}, 7)
+            for index, purpose in enumerate(malformed_purposes):
+                report = make_report(
+                    ok=True,
+                    supplier_name="Vendor A",
+                    sample_id=f"sample-{index}",
+                    firmware_version="fw-1",
+                    test_batch_id="batch-202607",
+                    status="pass",
+                    failures=[],
+                    test_record=valid_test_record(test_purpose=purpose),
+                )
+                (temp_path / f"malformed-{index}.json").write_text(
+                    json.dumps(report), encoding="utf-8"
+                )
+
+            comparison = compare.build_comparison([temp_path])
+
+        self.assertEqual(3, comparison["count"])
+        self.assertEqual(
+            ["needs_review", "needs_review", "needs_review"],
+            [item["sample_run_status"] for item in comparison["items"]],
+        )
+
+    def test_sample_run_status_table_covers_record_boundary_conditions(self) -> None:
+        compare = self.load_module()
+        cases = (
+            ("blank operator", {"test_operator": "  "}, "needs_review"),
+            ("other without notes", {"test_purpose": "other", "test_notes": None}, "needs_review"),
+            ("invalid review notes type", {"review_notes": []}, "needs_review"),
+            ("allowed extra field", {"captured_by": "fixture"}, "pass"),
+            ("UTC Z timestamp", {"tested_at": "2026-07-13T02:30:00Z"}, "pass"),
+            (
+                "fractional seconds timestamp",
+                {"tested_at": "2026-07-13T10:30:00.123456+08:00"},
+                "pass",
+            ),
+        )
+
+        for name, overrides, expected_status in cases:
+            with self.subTest(name=name):
+                self.assertEqual(
+                    expected_status,
+                    compare.sample_run_status("pass", valid_test_record(**overrides)),
+                )
 
     def test_render_csv_outputs_reviewable_rows(self) -> None:
         compare = self.load_module()

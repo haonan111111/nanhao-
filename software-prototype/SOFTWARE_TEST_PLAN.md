@@ -128,9 +128,9 @@ http://127.0.0.1:8787
 - `backend/tools/mvp_demo_check.py` validates the repeatable MVP demo scenarios against a running backend: readiness visibility, homecoming wake, companion chat, reminder creation, and memory privacy.
 - `scripts/Check-Readiness.ps1` verifies Python 3.12, required files, port 8787, `/diagnostics`, diagnostics schema, and backend version before startup proceeds.
 - `scripts/Start-Prototype.ps1` runs the readiness gate, starts the backend, waits for health and diagnostics, and runs the end-to-end smoke check.
-- `scripts/Run-MvpDemo.ps1` wraps the MVP demo check with Python 3.12 verification, no fallback runtime, and optional JSON report output.
+- `scripts/Run-MvpDemo.ps1` is a non-formal lower-level entrypoint that wraps the MVP demo check with Python 3.12 verification, no fallback runtime, and optional JSON report output. Supplier reports created without formal sample-test context must be classified as `needs_review`.
 - `scripts/Start-MvpDemo.ps1` starts the backend with readiness checks, runs the MVP demo check, writes the demo report, and only then opens the frontend when requested.
-- `scripts/Run-MvpSample.ps1` runs a supplier sample demo with required supplier/sample identifiers plus optional batch ID, writes a timestamped report under `runtime-data\mvp-reports`, and can refresh the comparison CSV when requested.
+- `scripts/Run-MvpSample.ps1` is the formal supplier-sample entrypoint: it requires supplier/sample identifiers and `TestOperator`, writes a timestamped report under `runtime-data\mvp-reports`, and can refresh the comparison CSV when requested.
 - `scripts/Compare-MvpReports.ps1` compares saved MVP demo reports as CSV, JSON, or JSONL for supplier/sample review.
 - `Start-MvpDemo.cmd` is the double-click entrypoint for a local demo session.
 - `/diagnostics` and the frontend diagnostics panel expose provider, device adapter, queue, event, memory, and uptime status for local debugging.

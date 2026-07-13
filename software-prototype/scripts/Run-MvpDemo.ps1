@@ -81,6 +81,8 @@ if (-not (Test-Path -LiteralPath $Demo)) {
 $python = Resolve-Python312
 Assert-Python312 -PythonPath $python
 
+$TestPurpose = $TestPurpose.ToLowerInvariant()
+
 $arguments = @($Demo, "--base-url", $BaseUrl, "--device-id", $DeviceId, "--limit", "$Limit")
 if (-not [string]::IsNullOrWhiteSpace($Adapter)) {
     $arguments += "--adapter"

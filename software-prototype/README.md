@@ -61,9 +61,11 @@ The JSON includes an `evaluation` summary with pass/blocked status, scenario
 counts, pass rate, and failed-scenario errors for review.
 Use `-ReportFile "C:\path\to\mvp-demo-report.json"` to save the same result as a
 reviewable artifact.
-When testing a supplier sample, add `-SupplierName`, `-HardwareSampleId`,
-`-FirmwareVersion`, and `-HardwareNotes` so the report can be compared across
-hardware samples without changing the pass/fail rules.
+`Run-MvpDemo.ps1` is a non-formal lower-level entrypoint for checking a running
+backend. It does not require formal sample-test context, so a supplier report
+created through it without that context must be classified as `needs_review`,
+even when the automatic MVP evaluation passes. Use `Run-MvpSample.ps1` and
+`-TestOperator` for formal supplier sample runs.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Run-MvpDemo.ps1" -SupplierName "Vendor A" -HardwareSampleId "sample-001" -FirmwareVersion "fw-0.3.1" -HardwareNotes "first bench sample"
