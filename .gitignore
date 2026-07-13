@@ -24,3 +24,7 @@ Thumbs.db
 Desktop.ini
 .vscode/
 .idea/
+
+# Local development workspaces and agent progress
+.worktrees/
+.superpowers/
