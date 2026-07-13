@@ -72,11 +72,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\
 Recommended supplier-sample run with automatic report naming:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Run-MvpSample.ps1" -SupplierName "Vendor A" -HardwareSampleId "sample-001" -FirmwareVersion "fw-0.3.1" -TestBatchId "batch-202607" -HardwareNotes "first bench sample"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Run-MvpSample.ps1" -SupplierName "Vendor A" -HardwareSampleId "sample-001" -FirmwareVersion "fw-0.3.1" -TestBatchId "batch-202607" -TestOperator "QA One" -TestLocation "Bench 3" -TestPurpose "supplier_sample" -TestNotes "room light, first run" -UpdateComparison
 ```
 
-This writes a timestamped report under `runtime-data\mvp-reports` and keeps the
-supplier/sample/firmware/batch fields inside the JSON report.
+The sample runner requires supplier, sample, and test-operator identifiers. It writes `hardware_sample` identity separately from `sample_test_record` context, including a timezone-aware test timestamp. Use `-ReviewStatus "needs_review"` together with `-ReviewNotes` when a physical or experience issue needs human review.
+
 Add `-UpdateComparison` to refresh `runtime-data\mvp-report-comparison.csv`
 after the sample run, or pass `-ComparisonFile "C:\path\to\comparison.csv"` to
 choose the comparison output path.
@@ -87,8 +87,7 @@ Compare multiple saved MVP demo reports:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Compare-MvpReports.ps1" -ReportsDir "C:\path\to\mvp-reports" -Format csv -OutputFile "C:\path\to\mvp-report-comparison.csv"
 ```
 
-The comparison output can be `csv`, `json`, or `jsonl`. It includes supplier,
-sample, firmware, adapter, pass rate, and failed-scenario fields.
+The comparison output can be `csv`, `json`, or `jsonl`. It includes `sample_run_status`, test timestamp/operator/location/purpose/notes, review fields, supplier/sample/firmware fields, pass rate, adapter state, and scenario failures. A passing sample-run status is not a procurement acceptance decision. See `docs/MVP_SAMPLE_ACCEPTANCE.md` before testing supplier hardware.
 
 Open `index.html` directly in a browser.
 

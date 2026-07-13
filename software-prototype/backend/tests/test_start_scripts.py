@@ -12,6 +12,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class StartScriptTests(unittest.TestCase):
+    def test_sample_acceptance_guide_documents_traceable_safe_workflow(self) -> None:
+        guide = ROOT / "docs" / "MVP_SAMPLE_ACCEPTANCE.md"
+
+        self.assertTrue(guide.exists(), "MVP_SAMPLE_ACCEPTANCE.md should exist")
+        content = guide.read_text(encoding="utf-8")
+
+        self.assertIn("TestOperator", content)
+        self.assertIn("needs_review", content)
+        self.assertIn("sample_run_status", content)
+        self.assertIn("\u4e0d\u4ee3\u8868\u6574\u673a\u91c7\u8d2d\u9a8c\u6536\u901a\u8fc7", content)
+        self.assertIn("\u4e0d\u5f97\u5728\u53c2\u6570\u3001\u5907\u6ce8\u3001\u62a5\u544a\u6216\u622a\u56fe\u4e2d\u5199\u5165", content)
+
     def test_readiness_script_defines_product_grade_startup_checks(self) -> None:
         script = ROOT / "scripts" / "Check-Readiness.ps1"
 

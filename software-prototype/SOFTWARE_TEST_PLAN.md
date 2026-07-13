@@ -203,3 +203,8 @@ http://127.0.0.1:8787
 - Sample-run report filenames must include a timestamp plus sanitized supplier/sample identifiers so repeated runs do not overwrite earlier evidence.
 - Sample-run comparison refresh must reuse `Compare-MvpReports.ps1` and write a CSV only when explicitly requested.
 - Report comparison output must use saved MVP demo reports only and flatten supplier/sample, firmware, adapter, pass-rate, and failure fields without changing the source report files.
+- Formal supplier sample runs require supplier name, hardware sample ID, and test operator before startup.
+- Test context must be recorded under `mvp.sample_test_record.v1` with a timezone-aware timestamp; blank optional text is stored as null.
+- `review_status=needs_review` requires review notes and must not change automatic `ok`, `evaluation.status`, or process exit-code behavior.
+- Comparison output must classify blocked automatic runs as `blocked`, passing legacy reports without test context as `needs_review`, flagged passing runs as `needs_review`, and complete unflagged passing runs as `pass`.
+- Sample reports and operator notes must not include credentials, Tokens, Wi-Fi passwords, or complete user conversations.
