@@ -82,6 +82,7 @@ $python = Resolve-Python312
 Assert-Python312 -PythonPath $python
 
 $TestPurpose = $TestPurpose.ToLowerInvariant()
+$ReviewStatus = $ReviewStatus.ToLowerInvariant()
 
 $arguments = @($Demo, "--base-url", $BaseUrl, "--device-id", $DeviceId, "--limit", "$Limit")
 if (-not [string]::IsNullOrWhiteSpace($Adapter)) {

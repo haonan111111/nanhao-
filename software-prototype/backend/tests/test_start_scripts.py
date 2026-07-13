@@ -290,6 +290,78 @@ exit 0
             self.assertEqual(0, completed.returncode, completed.stderr)
             return json.loads(capture_file.read_text(encoding="utf-8-sig"))
 
+    def run_start_with_demo_stub(self) -> dict[str, object]:
+        source = ROOT / "scripts" / "Start-MvpDemo.ps1"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            scripts_dir = temp_root / "scripts"
+            scripts_dir.mkdir()
+            start_script = scripts_dir / source.name
+            start_script.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+            (scripts_dir / "Start-Prototype.ps1").write_text("exit 0\n", encoding="utf-8")
+            capture_file = temp_root / "captured-arguments.json"
+            (scripts_dir / "Run-MvpDemo.ps1").write_text(
+                """param(
+    [string]$BaseUrl,
+    [string]$ReportFile,
+    [string]$SupplierName,
+    [string]$HardwareSampleId,
+    [string]$FirmwareVersion,
+    [string]$HardwareNotes,
+    [string]$TestBatchId,
+    [string]$TestOperator,
+    [string]$TestLocation,
+    [string]$TestPurpose,
+    [string]$TestNotes,
+    [string]$ReviewStatus,
+    [string]$ReviewNotes
+)
+[ordered]@{
+    TestOperator = $TestOperator
+    TestLocation = $TestLocation
+    TestPurpose = $TestPurpose
+    TestNotes = $TestNotes
+    ReviewStatus = $ReviewStatus
+    ReviewNotes = $ReviewNotes
+} | ConvertTo-Json -Compress | Set-Content -LiteralPath $env:MVP_DEMO_CAPTURE_FILE -Encoding utf8
+exit 0
+""",
+                encoding="utf-8",
+            )
+            environment = os.environ.copy()
+            environment["MVP_DEMO_CAPTURE_FILE"] = str(capture_file)
+            completed = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(start_script),
+                    "-ReportFile",
+                    str(temp_root / "mvp-demo-report.json"),
+                    "-TestOperator",
+                    "QA One",
+                    "-TestLocation",
+                    "Bench 3",
+                    "-TestPurpose",
+                    "comparison",
+                    "-TestNotes",
+                    "side-by-side run",
+                    "-ReviewStatus",
+                    "needs_review",
+                    "-ReviewNotes",
+                    "display flicker",
+                ],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                env=environment,
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            return json.loads(capture_file.read_text(encoding="utf-8-sig"))
+
     def test_mvp_sample_requires_test_operator_before_startup(self) -> None:
         completed = self.run_sample_script(
             "-SupplierName", "Vendor A", "-HardwareSampleId", "sample-001"
@@ -317,6 +389,15 @@ exit 0
         self.assertNotEqual(0, purpose.returncode)
         self.assertIn("TestNotes is required", purpose.stderr)
 
+        uppercase_review = self.run_sample_script(
+            "-SupplierName", "Vendor A",
+            "-HardwareSampleId", "sample-001",
+            "-TestOperator", "QA One",
+            "-ReviewStatus", "NEEDS_REVIEW",
+        )
+        self.assertNotEqual(0, uppercase_review.returncode)
+        self.assertIn("ReviewNotes is required", uppercase_review.stderr)
+
     def test_mvp_sample_forwards_sample_context_to_start_script(self) -> None:
         for open_browser in (False, True):
             with self.subTest(open_browser=open_browser):
@@ -333,6 +414,16 @@ exit 0
                 self.assertEqual("side-by-side run", captured["TestNotes"])
                 self.assertEqual("needs_review", captured["ReviewStatus"])
                 self.assertEqual("display flicker", captured["ReviewNotes"])
+
+    def test_mvp_demo_start_forwards_sample_context_to_demo_script(self) -> None:
+        captured = self.run_start_with_demo_stub()
+
+        self.assertEqual("QA One", captured["TestOperator"])
+        self.assertEqual("Bench 3", captured["TestLocation"])
+        self.assertEqual("comparison", captured["TestPurpose"])
+        self.assertEqual("side-by-side run", captured["TestNotes"])
+        self.assertEqual("needs_review", captured["ReviewStatus"])
+        self.assertEqual("display flicker", captured["ReviewNotes"])
 
     def test_run_mvp_demo_normalizes_uppercase_test_purpose_before_python(self) -> None:
         script = ROOT / "scripts" / "Run-MvpDemo.ps1"
@@ -359,6 +450,33 @@ exit 0
 
         self.assertEqual(1, completed.returncode, completed.stderr)
         self.assertIn('\"test_purpose\": \"other\"', completed.stdout)
+        self.assertNotIn("invalid choice", completed.stderr)
+
+    def test_run_mvp_demo_normalizes_uppercase_review_status_before_python(self) -> None:
+        script = ROOT / "scripts" / "Run-MvpDemo.ps1"
+        completed = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(script),
+                "-BaseUrl",
+                "http://127.0.0.1:1",
+                "-ReviewStatus",
+                "NEEDS_REVIEW",
+                "-ReviewNotes",
+                "manual review case",
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+
+        self.assertEqual(1, completed.returncode, completed.stderr)
+        self.assertIn('\"review_status\": \"needs_review\"', completed.stdout)
         self.assertNotIn("invalid choice", completed.stderr)
 
 
