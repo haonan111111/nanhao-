@@ -80,9 +80,15 @@
 CSV 新增 `sample_run_status`，用于测试表快速筛选，推导规则为：
 
 1. `evaluation.status` 不是 `pass` 时，`sample_run_status=blocked`。
-2. 自动场景通过，但报告缺少 `sample_test_record` 时，`sample_run_status=needs_review`。
-3. 自动场景通过且 `review_status=needs_review` 时，`sample_run_status=needs_review`。
-4. 自动场景通过且 `review_status=not_flagged` 时，`sample_run_status=pass`。
+2. 自动场景通过时，只有 `sample_test_record` 完整且语义有效，才允许 `sample_run_status=pass`：
+   - `schema_version` 必须是 `mvp.sample_test_record.v1`。
+   - `tested_at` 必须是非空、可解析且带时区偏移的 ISO 8601 字符串。
+   - `test_operator` 必须是非空字符串；`test_location` 必须是 `null` 或非空字符串。
+   - `test_purpose` 必须是 `supplier_sample`、`regression`、`comparison`、`other` 之一。
+   - `test_notes` 必须是 `null` 或非空字符串；目的为 `other` 时必须为非空字符串。
+   - `review_status` 必须精确为 `not_flagged`；`review_notes` 必须是 `null` 或非空字符串。
+3. 任一字段缺失、类型错误、未知枚举值、无效或无时区时间，以及条件规则失败时，`sample_run_status=needs_review`。
+4. 额外字段忽略，不影响上述完整性判定。
 
 `sample_run_status=pass` 只表示本轮 MVP 软件流程通过且未记录人工异常，不等于整机采购验收通过。`needs_review` 不改变 JSON 顶层 `ok`、脚本退出码或原有自动 pass/blocked 结果。
 

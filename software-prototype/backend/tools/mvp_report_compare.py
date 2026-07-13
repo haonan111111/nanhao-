@@ -8,6 +8,7 @@ import csv
 import io
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -85,16 +86,56 @@ def _readiness_scenario(report: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _non_empty_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _timezone_aware_iso_timestamp(value: Any) -> bool:
+    if not _non_empty_text(value):
+        return False
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return parsed.utcoffset() is not None
+
+
 def sample_run_status(report_status: str, test_record: Any) -> str:
     if report_status != "pass":
         return "blocked"
     if not isinstance(test_record, dict):
         return "needs_review"
+    required_fields = {
+        "schema_version",
+        "tested_at",
+        "test_operator",
+        "test_location",
+        "test_purpose",
+        "test_notes",
+        "review_status",
+        "review_notes",
+    }
+    if not required_fields.issubset(test_record):
+        return "needs_review"
     if test_record.get("schema_version") != "mvp.sample_test_record.v1":
         return "needs_review"
-    if test_record.get("review_status") == "not_flagged":
-        return "pass"
-    return "needs_review"
+    if not _timezone_aware_iso_timestamp(test_record.get("tested_at")):
+        return "needs_review"
+    if not _non_empty_text(test_record.get("test_operator")):
+        return "needs_review"
+    if test_record.get("test_location") is not None and not _non_empty_text(test_record.get("test_location")):
+        return "needs_review"
+    if test_record.get("test_purpose") not in {"supplier_sample", "regression", "comparison", "other"}:
+        return "needs_review"
+    if test_record.get("test_notes") is not None and not _non_empty_text(test_record.get("test_notes")):
+        return "needs_review"
+    if test_record.get("test_purpose") == "other" and not _non_empty_text(test_record.get("test_notes")):
+        return "needs_review"
+    if test_record.get("review_status") != "not_flagged":
+        return "needs_review"
+    if test_record.get("review_notes") is not None and not _non_empty_text(test_record.get("review_notes")):
+        return "needs_review"
+    return "pass"
 
 
 def flatten_report(path: Path, report: dict[str, Any]) -> dict[str, Any]:

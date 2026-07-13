@@ -194,10 +194,44 @@ class MvpReportCompareTests(unittest.TestCase):
                 "pass",
                 {
                     "schema_version": "mvp.sample_test_record.v1",
+                    "tested_at": "2026-07-13T10:30:00+08:00",
+                    "test_operator": "QA One",
+                    "test_location": "Bench 3",
+                    "test_purpose": "comparison",
+                    "test_notes": "side-by-side run",
                     "review_status": "not_flagged",
+                    "review_notes": None,
                 },
             ),
         )
+
+    def test_sample_run_status_requires_complete_semantically_valid_record(self) -> None:
+        compare = self.load_module()
+        valid_record = {
+            "schema_version": "mvp.sample_test_record.v1",
+            "tested_at": "2026-07-13T10:30:00+08:00",
+            "test_operator": "QA One",
+            "test_location": "Bench 3",
+            "test_purpose": "comparison",
+            "test_notes": "side-by-side run",
+            "review_status": "not_flagged",
+            "review_notes": None,
+        }
+
+        invalid_records = [
+            {**valid_record, "tested_at": None},
+            {key: value for key, value in valid_record.items() if key != "test_operator"},
+            {**valid_record, "tested_at": "2026-07-13T10:30:00"},
+            {**valid_record, "test_purpose": "production"},
+            {**valid_record, "test_location": 3},
+            {**valid_record, "test_notes": 3},
+        ]
+
+        for record in invalid_records:
+            with self.subTest(record=record):
+                self.assertEqual("needs_review", compare.sample_run_status("pass", record))
+
+        self.assertEqual("pass", compare.sample_run_status("pass", valid_record))
 
     def test_render_csv_outputs_reviewable_rows(self) -> None:
         compare = self.load_module()

@@ -615,16 +615,27 @@ def test_sample_run_status_requires_review_for_legacy_or_flagged_pass(self) -> N
             },
         ),
     )
-    self.assertEqual(
-        "pass",
-        compare.sample_run_status(
-            "pass",
-            {
-                "schema_version": "mvp.sample_test_record.v1",
-                "review_status": "not_flagged",
-            },
-        ),
-    )
+    valid_record = {
+        "schema_version": "mvp.sample_test_record.v1",
+        "tested_at": "2026-07-13T10:30:00+08:00",
+        "test_operator": "QA One",
+        "test_location": "Bench 3",
+        "test_purpose": "comparison",
+        "test_notes": "side-by-side run",
+        "review_status": "not_flagged",
+        "review_notes": None,
+    }
+    self.assertEqual("pass", compare.sample_run_status("pass", valid_record))
+
+    for invalid_record in (
+        {**valid_record, "tested_at": None},
+        {key: value for key, value in valid_record.items() if key != "test_operator"},
+        {**valid_record, "tested_at": "2026-07-13T10:30:00"},
+        {**valid_record, "test_purpose": "production"},
+        {**valid_record, "test_location": 3},
+        {**valid_record, "test_notes": 3},
+    ):
+        self.assertEqual("needs_review", compare.sample_run_status("pass", invalid_record))
 ```
 
 Add these fields to the item in `test_render_csv_outputs_reviewable_rows`:
@@ -678,20 +689,19 @@ Insert these columns after `status` in `CSV_COLUMNS`:
 "review_notes",
 ```
 
-Add this helper before `flatten_report`:
+Add strict record validation before `flatten_report`. The helper must retain this behavior:
 
 ```python
 def sample_run_status(report_status: str, test_record: Any) -> str:
     if report_status != "pass":
         return "blocked"
-    if not isinstance(test_record, dict):
+    # A pass requires a complete, semantically valid Task 1 record.
+    if not complete_valid_sample_test_record(test_record):
         return "needs_review"
-    if test_record.get("schema_version") != "mvp.sample_test_record.v1":
-        return "needs_review"
-    if test_record.get("review_status") == "not_flagged":
-        return "pass"
-    return "needs_review"
+    return "pass"
 ```
+
+`complete_valid_sample_test_record` must reject any non-dictionary record; require the exact schema, a non-empty ISO 8601 `tested_at` with timezone offset, a non-empty string `test_operator`, nullable-or-non-empty-string `test_location`, one of `supplier_sample`/`regression`/`comparison`/`other` for `test_purpose`, nullable-or-non-empty-string `test_notes` with non-empty notes for `other`, exact `review_status=not_flagged`, and nullable-or-non-empty-string `review_notes`. Missing fields, wrong types, invalid or naive timestamps, unknown values, and failed conditional rules return `needs_review`; extra fields are ignored.
 
 - [ ] **Step 4: Flatten the record without mutating source reports**
 
