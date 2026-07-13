@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -82,6 +83,15 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("FirmwareVersion", content)
         self.assertIn("HardwareNotes", content)
         self.assertIn("TestBatchId", content)
+        for field in (
+            "TestOperator",
+            "TestLocation",
+            "TestPurpose",
+            "TestNotes",
+            "ReviewStatus",
+            "ReviewNotes",
+        ):
+            self.assertIn(field, content)
         self.assertIn("Start-Process", content)
 
         start_index = content.index("Start-Prototype.ps1")
@@ -120,6 +130,15 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("-FirmwareVersion", content)
         self.assertIn("-HardwareNotes", content)
         self.assertIn("-TestBatchId", content)
+        for field in (
+            "TestOperator",
+            "TestLocation",
+            "TestPurpose",
+            "TestNotes",
+            "ReviewStatus",
+            "ReviewNotes",
+        ):
+            self.assertIn(field, content)
         self.assertIn("MVP sample report", content)
         self.assertIn("Compare-MvpReports.ps1", content)
         self.assertIn("UpdateComparison", content)
@@ -128,6 +147,51 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("-OutputFile", content)
         self.assertIn("MVP comparison report", content)
         self.assertNotIn("@arguments", content)
+
+    def run_sample_script(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        script = ROOT / "scripts" / "Run-MvpSample.ps1"
+        return subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(script),
+                *arguments,
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+
+    def test_mvp_sample_requires_test_operator_before_startup(self) -> None:
+        completed = self.run_sample_script(
+            "-SupplierName", "Vendor A", "-HardwareSampleId", "sample-001"
+        )
+
+        self.assertNotEqual(0, completed.returncode)
+        self.assertIn("TestOperator is required", completed.stderr)
+
+    def test_mvp_sample_requires_notes_for_conditional_fields(self) -> None:
+        review = self.run_sample_script(
+            "-SupplierName", "Vendor A",
+            "-HardwareSampleId", "sample-001",
+            "-TestOperator", "QA One",
+            "-ReviewStatus", "needs_review",
+        )
+        purpose = self.run_sample_script(
+            "-SupplierName", "Vendor A",
+            "-HardwareSampleId", "sample-001",
+            "-TestOperator", "QA One",
+            "-TestPurpose", "other",
+        )
+
+        self.assertNotEqual(0, review.returncode)
+        self.assertIn("ReviewNotes is required", review.stderr)
+        self.assertNotEqual(0, purpose.returncode)
+        self.assertIn("TestNotes is required", purpose.stderr)
 
 
 if __name__ == "__main__":

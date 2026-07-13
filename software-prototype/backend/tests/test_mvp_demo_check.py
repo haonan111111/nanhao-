@@ -285,6 +285,12 @@ class MvpDemoCheckTests(unittest.TestCase):
         self.assertIn("--hardware-notes", content)
         self.assertIn("TestBatchId", content)
         self.assertIn("--test-batch-id", content)
+        self.assertIn("--test-operator", content)
+        self.assertIn("--test-location", content)
+        self.assertIn("--test-purpose", content)
+        self.assertIn("--test-notes", content)
+        self.assertIn("--review-status", content)
+        self.assertIn("--review-notes", content)
 
     def test_run_demo_accepts_all_mvp_scenarios(self) -> None:
         demo = self.load_module()

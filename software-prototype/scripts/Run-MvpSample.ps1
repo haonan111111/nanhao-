@@ -4,6 +4,14 @@ param(
     [string]$FirmwareVersion = "",
     [string]$TestBatchId = "",
     [string]$HardwareNotes = "",
+    [string]$TestOperator = "",
+    [string]$TestLocation = "",
+    [ValidateSet("supplier_sample", "regression", "comparison", "other")]
+    [string]$TestPurpose = "supplier_sample",
+    [string]$TestNotes = "",
+    [ValidateSet("not_flagged", "needs_review")]
+    [string]$ReviewStatus = "not_flagged",
+    [string]$ReviewNotes = "",
     [string]$ReportsDir = "",
     [string]$ComparisonFile = "",
     [string]$BaseUrl = "http://127.0.0.1:8787",
@@ -63,6 +71,18 @@ if ([string]::IsNullOrWhiteSpace($HardwareSampleId)) {
     Fail-MvpSample "HardwareSampleId is required for traceable sample reports."
 }
 
+if ([string]::IsNullOrWhiteSpace($TestOperator)) {
+    Fail-MvpSample "TestOperator is required for traceable sample reports."
+}
+
+if ($TestPurpose -eq "other" -and [string]::IsNullOrWhiteSpace($TestNotes)) {
+    Fail-MvpSample "TestNotes is required when TestPurpose is other."
+}
+
+if ($ReviewStatus -eq "needs_review" -and [string]::IsNullOrWhiteSpace($ReviewNotes)) {
+    Fail-MvpSample "ReviewNotes is required when ReviewStatus is needs_review."
+}
+
 if (-not (Test-Path -LiteralPath $StartMvpDemo)) {
     Fail-MvpSample "Start-MvpDemo.ps1 is missing at $StartMvpDemo"
 }
@@ -100,7 +120,13 @@ if ($OpenBrowser) {
         -HardwareSampleId $HardwareSampleId `
         -FirmwareVersion $FirmwareVersion `
         -TestBatchId $TestBatchId `
-        -HardwareNotes $HardwareNotes
+        -HardwareNotes $HardwareNotes `
+        -TestOperator $TestOperator `
+        -TestLocation $TestLocation `
+        -TestPurpose $TestPurpose `
+        -TestNotes $TestNotes `
+        -ReviewStatus $ReviewStatus `
+        -ReviewNotes $ReviewNotes
 }
 else {
     & $StartMvpDemo `
@@ -110,7 +136,13 @@ else {
         -HardwareSampleId $HardwareSampleId `
         -FirmwareVersion $FirmwareVersion `
         -TestBatchId $TestBatchId `
-        -HardwareNotes $HardwareNotes
+        -HardwareNotes $HardwareNotes `
+        -TestOperator $TestOperator `
+        -TestLocation $TestLocation `
+        -TestPurpose $TestPurpose `
+        -TestNotes $TestNotes `
+        -ReviewStatus $ReviewStatus `
+        -ReviewNotes $ReviewNotes
 }
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

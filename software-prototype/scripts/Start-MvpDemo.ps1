@@ -6,7 +6,15 @@ param(
     [string]$HardwareSampleId = "",
     [string]$FirmwareVersion = "",
     [string]$HardwareNotes = "",
-    [string]$TestBatchId = ""
+    [string]$TestBatchId = "",
+    [string]$TestOperator = "",
+    [string]$TestLocation = "",
+    [ValidateSet("supplier_sample", "regression", "comparison", "other")]
+    [string]$TestPurpose = "supplier_sample",
+    [string]$TestNotes = "",
+    [ValidateSet("not_flagged", "needs_review")]
+    [string]$ReviewStatus = "not_flagged",
+    [string]$ReviewNotes = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -47,7 +55,13 @@ if ($LASTEXITCODE -ne 0) {
     -HardwareSampleId $HardwareSampleId `
     -FirmwareVersion $FirmwareVersion `
     -HardwareNotes $HardwareNotes `
-    -TestBatchId $TestBatchId
+    -TestBatchId $TestBatchId `
+    -TestOperator $TestOperator `
+    -TestLocation $TestLocation `
+    -TestPurpose $TestPurpose `
+    -TestNotes $TestNotes `
+    -ReviewStatus $ReviewStatus `
+    -ReviewNotes $ReviewNotes
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

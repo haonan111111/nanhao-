@@ -8,7 +8,15 @@ param(
     [string]$HardwareSampleId = "",
     [string]$FirmwareVersion = "",
     [string]$HardwareNotes = "",
-    [string]$TestBatchId = ""
+    [string]$TestBatchId = "",
+    [string]$TestOperator = "",
+    [string]$TestLocation = "",
+    [ValidateSet("supplier_sample", "regression", "comparison", "other")]
+    [string]$TestPurpose = "supplier_sample",
+    [string]$TestNotes = "",
+    [ValidateSet("not_flagged", "needs_review")]
+    [string]$ReviewStatus = "not_flagged",
+    [string]$ReviewNotes = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -101,6 +109,26 @@ if (-not [string]::IsNullOrWhiteSpace($HardwareNotes)) {
 if (-not [string]::IsNullOrWhiteSpace($TestBatchId)) {
     $arguments += "--test-batch-id"
     $arguments += $TestBatchId
+}
+if (-not [string]::IsNullOrWhiteSpace($TestOperator)) {
+    $arguments += "--test-operator"
+    $arguments += $TestOperator
+}
+if (-not [string]::IsNullOrWhiteSpace($TestLocation)) {
+    $arguments += "--test-location"
+    $arguments += $TestLocation
+}
+$arguments += "--test-purpose"
+$arguments += $TestPurpose
+if (-not [string]::IsNullOrWhiteSpace($TestNotes)) {
+    $arguments += "--test-notes"
+    $arguments += $TestNotes
+}
+$arguments += "--review-status"
+$arguments += $ReviewStatus
+if (-not [string]::IsNullOrWhiteSpace($ReviewNotes)) {
+    $arguments += "--review-notes"
+    $arguments += $ReviewNotes
 }
 
 & $python @arguments
