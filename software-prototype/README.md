@@ -72,11 +72,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\
 Recommended supplier-sample run with automatic report naming:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Run-MvpSample.ps1" -SupplierName "Vendor A" -HardwareSampleId "sample-001" -FirmwareVersion "fw-0.3.1" -HardwareNotes "first bench sample"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\Documents\New project\software-prototype\scripts\Run-MvpSample.ps1" -SupplierName "Vendor A" -HardwareSampleId "sample-001" -FirmwareVersion "fw-0.3.1" -TestBatchId "batch-202607" -HardwareNotes "first bench sample"
 ```
 
 This writes a timestamped report under `runtime-data\mvp-reports` and keeps the
-supplier/sample/firmware fields inside the JSON report.
+supplier/sample/firmware/batch fields inside the JSON report.
 Add `-UpdateComparison` to refresh `runtime-data\mvp-report-comparison.csv`
 after the sample run, or pass `-ComparisonFile "C:\path\to\comparison.csv"` to
 choose the comparison output path.

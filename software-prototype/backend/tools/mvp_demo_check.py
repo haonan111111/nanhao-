@@ -409,6 +409,7 @@ def build_hardware_sample(adapter_type: str, metadata: dict[str, Any] | None = N
         "supplier_name": _optional_text(metadata.get("supplier_name")),
         "hardware_sample_id": _optional_text(metadata.get("hardware_sample_id")),
         "firmware_version": _optional_text(metadata.get("firmware_version")),
+        "test_batch_id": _optional_text(metadata.get("test_batch_id")),
         "notes": _optional_text(metadata.get("notes")),
     }
 
@@ -468,6 +469,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hardware-sample-id", default="")
     parser.add_argument("--firmware-version", default="")
     parser.add_argument("--hardware-notes", default="")
+    parser.add_argument("--test-batch-id", default="")
     return parser
 
 
@@ -479,6 +481,7 @@ def main(argv: list[str] | None = None) -> int:
         "supplier_name": args.supplier_name,
         "hardware_sample_id": args.hardware_sample_id,
         "firmware_version": args.firmware_version,
+        "test_batch_id": args.test_batch_id,
         "notes": args.hardware_notes,
     }
     try:

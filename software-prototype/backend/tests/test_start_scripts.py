@@ -81,6 +81,7 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("HardwareSampleId", content)
         self.assertIn("FirmwareVersion", content)
         self.assertIn("HardwareNotes", content)
+        self.assertIn("TestBatchId", content)
         self.assertIn("Start-Process", content)
 
         start_index = content.index("Start-Prototype.ps1")
@@ -118,6 +119,7 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("-HardwareSampleId", content)
         self.assertIn("-FirmwareVersion", content)
         self.assertIn("-HardwareNotes", content)
+        self.assertIn("-TestBatchId", content)
         self.assertIn("MVP sample report", content)
         self.assertIn("Compare-MvpReports.ps1", content)
         self.assertIn("UpdateComparison", content)

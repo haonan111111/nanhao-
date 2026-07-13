@@ -257,6 +257,7 @@ class MvpDemoCheckTests(unittest.TestCase):
         self.assertIn("--hardware-sample-id", completed.stdout)
         self.assertIn("--firmware-version", completed.stdout)
         self.assertIn("--hardware-notes", completed.stdout)
+        self.assertIn("--test-batch-id", completed.stdout)
 
     def test_powershell_wrapper_exists(self) -> None:
         self.assertTrue(WRAPPER.exists(), "Run-MvpDemo.ps1 should exist")
@@ -275,6 +276,8 @@ class MvpDemoCheckTests(unittest.TestCase):
         self.assertIn("--firmware-version", content)
         self.assertIn("HardwareNotes", content)
         self.assertIn("--hardware-notes", content)
+        self.assertIn("TestBatchId", content)
+        self.assertIn("--test-batch-id", content)
 
     def test_run_demo_accepts_all_mvp_scenarios(self) -> None:
         demo = self.load_module()
@@ -319,6 +322,7 @@ class MvpDemoCheckTests(unittest.TestCase):
                 "supplier_name": None,
                 "hardware_sample_id": None,
                 "firmware_version": None,
+                "test_batch_id": None,
                 "notes": None,
             },
             result["hardware_sample"],
@@ -336,6 +340,7 @@ class MvpDemoCheckTests(unittest.TestCase):
                 "supplier_name": "  Vendor A  ",
                 "hardware_sample_id": " sample-001 ",
                 "firmware_version": " fw-0.3.1 ",
+                "test_batch_id": " batch-202607 ",
                 "notes": " first bench sample ",
             },
         )
@@ -348,6 +353,7 @@ class MvpDemoCheckTests(unittest.TestCase):
                 "supplier_name": "Vendor A",
                 "hardware_sample_id": "sample-001",
                 "firmware_version": "fw-0.3.1",
+                "test_batch_id": "batch-202607",
                 "notes": "first bench sample",
             },
             result["hardware_sample"],

@@ -2,6 +2,7 @@ param(
     [string]$SupplierName = "",
     [string]$HardwareSampleId = "",
     [string]$FirmwareVersion = "",
+    [string]$TestBatchId = "",
     [string]$HardwareNotes = "",
     [string]$ReportsDir = "",
     [string]$ComparisonFile = "",
@@ -98,6 +99,7 @@ if ($OpenBrowser) {
         -SupplierName $SupplierName `
         -HardwareSampleId $HardwareSampleId `
         -FirmwareVersion $FirmwareVersion `
+        -TestBatchId $TestBatchId `
         -HardwareNotes $HardwareNotes
 }
 else {
@@ -107,6 +109,7 @@ else {
         -SupplierName $SupplierName `
         -HardwareSampleId $HardwareSampleId `
         -FirmwareVersion $FirmwareVersion `
+        -TestBatchId $TestBatchId `
         -HardwareNotes $HardwareNotes
 }
 if ($LASTEXITCODE -ne 0) {

@@ -26,6 +26,7 @@ def make_report(
     supplier_name: str,
     sample_id: str,
     firmware_version: str,
+    test_batch_id: str,
     status: str,
     failures: list[dict[str, str]],
 ) -> dict[str, object]:
@@ -40,6 +41,7 @@ def make_report(
             "supplier_name": supplier_name,
             "hardware_sample_id": sample_id,
             "firmware_version": firmware_version,
+            "test_batch_id": test_batch_id,
             "notes": "bench sample",
         },
         "evaluation": {
@@ -114,6 +116,7 @@ class MvpReportCompareTests(unittest.TestCase):
                         supplier_name="Vendor A",
                         sample_id="sample-a",
                         firmware_version="fw-1",
+                        test_batch_id="batch-202607",
                         status="pass",
                         failures=[],
                     )
@@ -127,6 +130,7 @@ class MvpReportCompareTests(unittest.TestCase):
                         supplier_name="Vendor B",
                         sample_id="sample-b",
                         firmware_version="fw-2",
+                        test_batch_id="batch-202607",
                         status="blocked",
                         failures=[{"name": "reminder_creation", "error": "missing reminder_sync"}],
                     )
@@ -141,6 +145,7 @@ class MvpReportCompareTests(unittest.TestCase):
         rows = comparison["items"]
         self.assertEqual("Vendor A", rows[0]["supplier_name"])
         self.assertEqual("sample-a", rows[0]["hardware_sample_id"])
+        self.assertEqual("batch-202607", rows[0]["test_batch_id"])
         self.assertEqual("pass", rows[0]["status"])
         self.assertEqual("", rows[0]["failed_scenarios"])
         self.assertEqual("Vendor B", rows[1]["supplier_name"])
@@ -163,6 +168,7 @@ class MvpReportCompareTests(unittest.TestCase):
                     "supplier_name": "Vendor A",
                     "hardware_sample_id": "sample-a",
                     "firmware_version": "fw-1",
+                    "test_batch_id": "batch-202607",
                     "adapter_type": "mock_device",
                     "server_version": "CompanionPrototype/0.6",
                     "device_adapter_status": "ready",
@@ -178,6 +184,7 @@ class MvpReportCompareTests(unittest.TestCase):
         self.assertEqual(1, len(rows))
         self.assertEqual("Vendor A", rows[0]["supplier_name"])
         self.assertEqual("sample-a", rows[0]["hardware_sample_id"])
+        self.assertEqual("batch-202607", rows[0]["test_batch_id"])
         self.assertEqual("pass", rows[0]["status"])
 
 

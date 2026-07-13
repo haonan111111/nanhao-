@@ -7,7 +7,8 @@ param(
     [string]$SupplierName = "",
     [string]$HardwareSampleId = "",
     [string]$FirmwareVersion = "",
-    [string]$HardwareNotes = ""
+    [string]$HardwareNotes = "",
+    [string]$TestBatchId = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -96,6 +97,10 @@ if (-not [string]::IsNullOrWhiteSpace($FirmwareVersion)) {
 if (-not [string]::IsNullOrWhiteSpace($HardwareNotes)) {
     $arguments += "--hardware-notes"
     $arguments += $HardwareNotes
+}
+if (-not [string]::IsNullOrWhiteSpace($TestBatchId)) {
+    $arguments += "--test-batch-id"
+    $arguments += $TestBatchId
 }
 
 & $python @arguments

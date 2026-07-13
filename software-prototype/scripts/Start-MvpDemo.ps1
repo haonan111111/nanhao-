@@ -5,7 +5,8 @@ param(
     [string]$SupplierName = "",
     [string]$HardwareSampleId = "",
     [string]$FirmwareVersion = "",
-    [string]$HardwareNotes = ""
+    [string]$HardwareNotes = "",
+    [string]$TestBatchId = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,7 +46,8 @@ if ($LASTEXITCODE -ne 0) {
     -SupplierName $SupplierName `
     -HardwareSampleId $HardwareSampleId `
     -FirmwareVersion $FirmwareVersion `
-    -HardwareNotes $HardwareNotes
+    -HardwareNotes $HardwareNotes `
+    -TestBatchId $TestBatchId
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
