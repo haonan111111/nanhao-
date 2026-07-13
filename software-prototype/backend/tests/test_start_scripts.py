@@ -23,6 +23,9 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("sample_run_status", content)
         self.assertIn("\u4e0d\u4ee3\u8868\u6574\u673a\u91c7\u8d2d\u9a8c\u6536\u901a\u8fc7", content)
         self.assertIn("\u4e0d\u5f97\u5728\u53c2\u6570\u3001\u5907\u6ce8\u3001\u62a5\u544a\u6216\u622a\u56fe\u4e2d\u5199\u5165", content)
+        self.assertIn("\u81ea\u52a8\u573a\u666f\u6216\u8f6f\u4ef6\u94fe\u8def\u5931\u8d25", content)
+        self.assertIn("\u5b8c\u6574\u3001\u8bed\u4e49\u6709\u6548\u3001\u672a\u6807\u8bb0\u7684 `mvp.sample_test_record.v1`", content)
+        self.assertIn("\u4eba\u5de5\u6807\u8bb0\u95ee\u9898\uff0c\u6216\u8bb0\u5f55\u7f3a\u5931\u3001\u4e0d\u5b8c\u6574\u3001\u683c\u5f0f\u6216\u8bed\u4e49\u65e0\u6548", content)
 
     def test_readiness_script_defines_product_grade_startup_checks(self) -> None:
         script = ROOT / "scripts" / "Check-Readiness.ps1"

@@ -42,9 +42,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\
 
 | `sample_run_status` | 含义 | 后续动作 |
 | --- | --- | --- |
-| `pass` | 自动场景通过且未标记人工异常 | 进入负责人硬件评审，不自动采购 |
+| `pass` | 自动场景通过且存在完整、语义有效、未标记的 `mvp.sample_test_record.v1` | 进入负责人硬件评审，不自动采购 |
 | `blocked` | 自动场景或软件链路失败 | 修复或复测 |
-| `needs_review` | 人工标记问题，或旧报告缺少测试记录 | 查看复核说明和证据后决定复测 |
+| `needs_review` | 人工标记问题，或记录缺失、不完整、格式或语义无效 | 查看复核说明和证据后决定复测 |
+
+完整、语义有效的测试记录必须使用 `mvp.sample_test_record.v1`，包含所有规定字段、带时区的 ISO 时间戳和非空测试人员；可选地点或备注若填写必须是非空文本，测试目的只能是 `supplier_sample`、`regression`、`comparison` 或 `other`，且 `other` 必须有测试备注。schema 错误、时间戳格式或时区错误、操作人缺失、非法测试目的、空白可选文本或违反条件备注规则都会归为 `needs_review`。
 
 ## 数据安全
 

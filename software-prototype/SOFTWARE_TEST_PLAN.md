@@ -206,5 +206,5 @@ http://127.0.0.1:8787
 - Formal supplier sample runs require supplier name, hardware sample ID, and test operator before startup.
 - Test context must be recorded under `mvp.sample_test_record.v1` with a timezone-aware timestamp; blank optional text is stored as null.
 - `review_status=needs_review` requires review notes and must not change automatic `ok`, `evaluation.status`, or process exit-code behavior.
-- Comparison output must classify blocked automatic runs as `blocked`, passing legacy reports without test context as `needs_review`, flagged passing runs as `needs_review`, and complete unflagged passing runs as `pass`.
+- Comparison output must classify automatic runs whose `evaluation.status` is not `pass` as `blocked`; classify as `pass` only reports with a complete, semantically valid, unflagged `mvp.sample_test_record.v1`; and classify as `needs_review` manually flagged reports or records that are missing, incomplete, schema-invalid, timestamp-format/timezone-invalid, missing an operator, use an invalid purpose, contain invalid optional text, or violate conditional notes rules.
 - Sample reports and operator notes must not include credentials, Tokens, Wi-Fi passwords, or complete user conversations.
