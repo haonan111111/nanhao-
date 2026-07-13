@@ -422,6 +422,85 @@ class MvpDemoCheckTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "test_notes is required"):
             demo.build_sample_test_record({"test_purpose": "other"})
 
+    def test_main_network_error_report_includes_normalized_sample_test_record(self) -> None:
+        demo = self.load_module()
+
+        def fail_run_demo(*args: object, **kwargs: object) -> dict[str, object]:
+            raise OSError("backend unavailable")
+
+        demo.run_demo = fail_run_demo
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "network-error.json"
+            return_code = demo.main(
+                [
+                    "--adapter",
+                    "mock",
+                    "--report-file",
+                    str(report_path),
+                    "--test-operator",
+                    "  QA Two  ",
+                    "--test-location",
+                    " Bench 4 ",
+                    "--test-purpose",
+                    "regression",
+                    "--test-notes",
+                    " nightly run ",
+                    "--review-status",
+                    "needs_review",
+                    "--review-notes",
+                    " startup warning ",
+                ]
+            )
+
+            self.assertEqual(1, return_code)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertFalse(report["ok"])
+            self.assertEqual("OSError: backend unavailable", report["error"])
+            self.assertEqual(
+                {
+                    "schema_version": "mvp.sample_test_record.v1",
+                    "test_operator": "QA Two",
+                    "test_location": "Bench 4",
+                    "test_purpose": "regression",
+                    "test_notes": "nightly run",
+                    "review_status": "needs_review",
+                    "review_notes": "startup warning",
+                },
+                {
+                    key: report["sample_test_record"][key]
+                    for key in (
+                        "schema_version",
+                        "test_operator",
+                        "test_location",
+                        "test_purpose",
+                        "test_notes",
+                        "review_status",
+                        "review_notes",
+                    )
+                },
+            )
+
+    def test_cli_rejects_needs_review_without_notes_before_backend_contact(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--adapter",
+                "mock",
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--review-status",
+                "needs_review",
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+        self.assertEqual(2, completed.returncode)
+        self.assertIn("review_notes is required when review_status is needs_review", completed.stderr)
+        self.assertNotIn("ConnectionRefusedError", completed.stderr)
+
     def test_write_report_creates_parent_directory_and_preserves_result(self) -> None:
         demo = self.load_module()
         result = demo.run_demo(FakeMvpDemoClient(), adapter=DemoAdapter(), device_id="prototype-device", limit=20)
