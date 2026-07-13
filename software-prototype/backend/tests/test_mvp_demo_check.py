@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import importlib.util
 import json
 import subprocess
@@ -258,6 +259,12 @@ class MvpDemoCheckTests(unittest.TestCase):
         self.assertIn("--firmware-version", completed.stdout)
         self.assertIn("--hardware-notes", completed.stdout)
         self.assertIn("--test-batch-id", completed.stdout)
+        self.assertIn("--test-operator", completed.stdout)
+        self.assertIn("--test-location", completed.stdout)
+        self.assertIn("--test-purpose", completed.stdout)
+        self.assertIn("--test-notes", completed.stdout)
+        self.assertIn("--review-status", completed.stdout)
+        self.assertIn("--review-notes", completed.stdout)
 
     def test_powershell_wrapper_exists(self) -> None:
         self.assertTrue(WRAPPER.exists(), "Run-MvpDemo.ps1 should exist")
@@ -358,6 +365,62 @@ class MvpDemoCheckTests(unittest.TestCase):
             },
             result["hardware_sample"],
         )
+
+    def test_run_demo_records_normalized_sample_test_context(self) -> None:
+        demo = self.load_module()
+
+        result = demo.run_demo(
+            FakeMvpDemoClient(),
+            adapter=DemoAdapter(),
+            device_id="prototype-device",
+            limit=20,
+            test_metadata={
+                "test_operator": "  QA One  ",
+                "test_location": " Bench 3 ",
+                "test_purpose": " comparison ",
+                "test_notes": " side-by-side run ",
+                "review_status": " needs_review ",
+                "review_notes": " display flicker at startup ",
+            },
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual("pass", result["evaluation"]["status"])
+        record = result["sample_test_record"]
+        self.assertEqual("mvp.sample_test_record.v1", record["schema_version"])
+        self.assertEqual("QA One", record["test_operator"])
+        self.assertEqual("Bench 3", record["test_location"])
+        self.assertEqual("comparison", record["test_purpose"])
+        self.assertEqual("side-by-side run", record["test_notes"])
+        self.assertEqual("needs_review", record["review_status"])
+        self.assertEqual("display flicker at startup", record["review_notes"])
+        parsed = datetime.fromisoformat(record["tested_at"])
+        self.assertIsNotNone(parsed.utcoffset())
+
+    def test_sample_test_record_defaults_and_validation(self) -> None:
+        demo = self.load_module()
+
+        record = demo.build_sample_test_record({}, tested_at="2026-07-13T10:30:00+08:00")
+        self.assertEqual(
+            {
+                "schema_version": "mvp.sample_test_record.v1",
+                "tested_at": "2026-07-13T10:30:00+08:00",
+                "test_operator": None,
+                "test_location": None,
+                "test_purpose": "supplier_sample",
+                "test_notes": None,
+                "review_status": "not_flagged",
+                "review_notes": None,
+            },
+            record,
+        )
+
+        with self.assertRaisesRegex(ValueError, "unsupported test purpose"):
+            demo.build_sample_test_record({"test_purpose": "purchase_decision"})
+        with self.assertRaisesRegex(ValueError, "review_notes is required"):
+            demo.build_sample_test_record({"review_status": "needs_review"})
+        with self.assertRaisesRegex(ValueError, "test_notes is required"):
+            demo.build_sample_test_record({"test_purpose": "other"})
 
     def test_write_report_creates_parent_directory_and_preserves_result(self) -> None:
         demo = self.load_module()

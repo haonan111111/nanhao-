@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
@@ -21,6 +22,10 @@ if __package__ in (None, ""):
 from services.device_adapters import DeviceAdapter, get_device_adapter  # noqa: E402
 from tools.e2e_smoke import HttpSmokeClient  # noqa: E402
 from tools.mock_device_runner import run_once  # noqa: E402
+
+
+TEST_PURPOSES = ("supplier_sample", "regression", "comparison", "other")
+REVIEW_STATUSES = ("not_flagged", "needs_review")
 
 
 class DemoScenarioError(RuntimeError):
@@ -414,6 +419,39 @@ def build_hardware_sample(adapter_type: str, metadata: dict[str, Any] | None = N
     }
 
 
+def build_sample_test_record(
+    metadata: dict[str, Any] | None = None,
+    *,
+    tested_at: str | None = None,
+) -> dict[str, Any]:
+    metadata = metadata or {}
+    test_purpose = _optional_text(metadata.get("test_purpose")) or "supplier_sample"
+    review_status = _optional_text(metadata.get("review_status")) or "not_flagged"
+    test_notes = _optional_text(metadata.get("test_notes"))
+    review_notes = _optional_text(metadata.get("review_notes"))
+
+    if test_purpose not in TEST_PURPOSES:
+        raise ValueError(f"unsupported test purpose: {test_purpose}")
+    if review_status not in REVIEW_STATUSES:
+        raise ValueError(f"unsupported review status: {review_status}")
+    if test_purpose == "other" and test_notes is None:
+        raise ValueError("test_notes is required when test_purpose is other")
+    if review_status == "needs_review" and review_notes is None:
+        raise ValueError("review_notes is required when review_status is needs_review")
+
+    return {
+        "schema_version": "mvp.sample_test_record.v1",
+        "tested_at": _optional_text(tested_at)
+        or datetime.now().astimezone().isoformat(timespec="seconds"),
+        "test_operator": _optional_text(metadata.get("test_operator")),
+        "test_location": _optional_text(metadata.get("test_location")),
+        "test_purpose": test_purpose,
+        "test_notes": test_notes,
+        "review_status": review_status,
+        "review_notes": review_notes,
+    }
+
+
 def run_demo(
     client: MvpDemoClient,
     *,
@@ -421,8 +459,10 @@ def run_demo(
     device_id: str = "prototype-device",
     limit: int = 20,
     sample_metadata: dict[str, Any] | None = None,
+    test_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     adapter = adapter or get_device_adapter()
+    sample_test_record = build_sample_test_record(test_metadata)
     scenarios = [
         _run_named("readiness_visibility", lambda: scenario_readiness_visibility(client)),
         _run_named(
@@ -446,6 +486,7 @@ def run_demo(
         "device_id": device_id,
         "adapter": adapter.name,
         "hardware_sample": build_hardware_sample(adapter.name, sample_metadata),
+        "sample_test_record": sample_test_record,
         "evaluation": evaluation,
         "scenarios": scenarios,
     }
@@ -470,11 +511,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--firmware-version", default="")
     parser.add_argument("--hardware-notes", default="")
     parser.add_argument("--test-batch-id", default="")
+    parser.add_argument("--test-operator", default="")
+    parser.add_argument("--test-location", default="")
+    parser.add_argument("--test-purpose", choices=TEST_PURPOSES, default="supplier_sample")
+    parser.add_argument("--test-notes", default="")
+    parser.add_argument("--review-status", choices=REVIEW_STATUSES, default="not_flagged")
+    parser.add_argument("--review-notes", default="")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     client = HttpMvpDemoClient(args.base_url)
     adapter = get_device_adapter(args.adapter)
     sample_metadata = {
@@ -484,6 +532,18 @@ def main(argv: list[str] | None = None) -> int:
         "test_batch_id": args.test_batch_id,
         "notes": args.hardware_notes,
     }
+    test_metadata = {
+        "test_operator": args.test_operator,
+        "test_location": args.test_location,
+        "test_purpose": args.test_purpose,
+        "test_notes": args.test_notes,
+        "review_status": args.review_status,
+        "review_notes": args.review_notes,
+    }
+    try:
+        build_sample_test_record(test_metadata)
+    except ValueError as exc:
+        parser.error(str(exc))
     try:
         result = run_demo(
             client,
@@ -491,6 +551,7 @@ def main(argv: list[str] | None = None) -> int:
             device_id=args.device_id,
             limit=args.limit,
             sample_metadata=sample_metadata,
+            test_metadata=test_metadata,
         )
     except (HTTPError, URLError, TimeoutError, OSError) as exc:
         result = {
@@ -498,6 +559,7 @@ def main(argv: list[str] | None = None) -> int:
             "ok": False,
             "adapter": adapter.name,
             "hardware_sample": build_hardware_sample(adapter.name, sample_metadata),
+            "sample_test_record": build_sample_test_record(test_metadata),
             "error": f"{type(exc).__name__}: {exc}",
             "hint": "Start the prototype backend before running the MVP demo check.",
         }
