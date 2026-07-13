@@ -29,8 +29,9 @@ def make_report(
     test_batch_id: str,
     status: str,
     failures: list[dict[str, str]],
+    test_record: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    return {
+    report: dict[str, object] = {
         "schema_version": "mvp.demo_check.v1",
         "ok": ok,
         "device_id": "prototype-device",
@@ -63,6 +64,9 @@ def make_report(
             }
         ],
     }
+    if test_record is not None:
+        report["sample_test_record"] = test_record
+    return report
 
 
 class MvpReportCompareTests(unittest.TestCase):
@@ -119,6 +123,16 @@ class MvpReportCompareTests(unittest.TestCase):
                         test_batch_id="batch-202607",
                         status="pass",
                         failures=[],
+                        test_record={
+                            "schema_version": "mvp.sample_test_record.v1",
+                            "tested_at": "2026-07-13T10:30:00+08:00",
+                            "test_operator": "QA One",
+                            "test_location": "Bench 3",
+                            "test_purpose": "comparison",
+                            "test_notes": "side-by-side run",
+                            "review_status": "not_flagged",
+                            "review_notes": None,
+                        },
                     )
                 ),
                 encoding="utf-8",
@@ -147,12 +161,43 @@ class MvpReportCompareTests(unittest.TestCase):
         self.assertEqual("sample-a", rows[0]["hardware_sample_id"])
         self.assertEqual("batch-202607", rows[0]["test_batch_id"])
         self.assertEqual("pass", rows[0]["status"])
+        self.assertEqual("pass", rows[0]["sample_run_status"])
+        self.assertEqual("2026-07-13T10:30:00+08:00", rows[0]["tested_at"])
+        self.assertEqual("QA One", rows[0]["test_operator"])
+        self.assertEqual("comparison", rows[0]["test_purpose"])
         self.assertEqual("", rows[0]["failed_scenarios"])
         self.assertEqual("Vendor B", rows[1]["supplier_name"])
         self.assertEqual("fw-2", rows[1]["firmware_version"])
         self.assertEqual("blocked", rows[1]["status"])
+        self.assertEqual("blocked", rows[1]["sample_run_status"])
         self.assertEqual("reminder_creation", rows[1]["failed_scenarios"])
         self.assertEqual("missing reminder_sync", rows[1]["failure_errors"])
+
+    def test_sample_run_status_requires_review_for_legacy_or_flagged_pass(self) -> None:
+        compare = self.load_module()
+
+        self.assertEqual("blocked", compare.sample_run_status("blocked", None))
+        self.assertEqual("needs_review", compare.sample_run_status("pass", None))
+        self.assertEqual(
+            "needs_review",
+            compare.sample_run_status(
+                "pass",
+                {
+                    "schema_version": "mvp.sample_test_record.v1",
+                    "review_status": "needs_review",
+                },
+            ),
+        )
+        self.assertEqual(
+            "pass",
+            compare.sample_run_status(
+                "pass",
+                {
+                    "schema_version": "mvp.sample_test_record.v1",
+                    "review_status": "not_flagged",
+                },
+            ),
+        )
 
     def test_render_csv_outputs_reviewable_rows(self) -> None:
         compare = self.load_module()
@@ -164,6 +209,14 @@ class MvpReportCompareTests(unittest.TestCase):
                     "source_file": "vendor-a.json",
                     "ok": True,
                     "status": "pass",
+                    "sample_run_status": "needs_review",
+                    "tested_at": "2026-07-13T10:30:00+08:00",
+                    "test_operator": "QA One",
+                    "test_location": "Bench 3",
+                    "test_purpose": "comparison",
+                    "test_notes": "side-by-side run",
+                    "review_status": "needs_review",
+                    "review_notes": "display flicker",
                     "pass_rate": 1.0,
                     "supplier_name": "Vendor A",
                     "hardware_sample_id": "sample-a",
@@ -186,6 +239,14 @@ class MvpReportCompareTests(unittest.TestCase):
         self.assertEqual("sample-a", rows[0]["hardware_sample_id"])
         self.assertEqual("batch-202607", rows[0]["test_batch_id"])
         self.assertEqual("pass", rows[0]["status"])
+        self.assertEqual("needs_review", rows[0]["sample_run_status"])
+        self.assertEqual("2026-07-13T10:30:00+08:00", rows[0]["tested_at"])
+        self.assertEqual("QA One", rows[0]["test_operator"])
+        self.assertEqual("Bench 3", rows[0]["test_location"])
+        self.assertEqual("comparison", rows[0]["test_purpose"])
+        self.assertEqual("side-by-side run", rows[0]["test_notes"])
+        self.assertEqual("needs_review", rows[0]["review_status"])
+        self.assertEqual("display flicker", rows[0]["review_notes"])
 
 
 if __name__ == "__main__":

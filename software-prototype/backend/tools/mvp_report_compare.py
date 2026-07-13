@@ -18,6 +18,14 @@ CSV_COLUMNS = [
     "source_file",
     "ok",
     "status",
+    "sample_run_status",
+    "tested_at",
+    "test_operator",
+    "test_location",
+    "test_purpose",
+    "test_notes",
+    "review_status",
+    "review_notes",
     "pass_rate",
     "total_scenarios",
     "passed_scenarios",
@@ -77,9 +85,23 @@ def _readiness_scenario(report: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def sample_run_status(report_status: str, test_record: Any) -> str:
+    if report_status != "pass":
+        return "blocked"
+    if not isinstance(test_record, dict):
+        return "needs_review"
+    if test_record.get("schema_version") != "mvp.sample_test_record.v1":
+        return "needs_review"
+    if test_record.get("review_status") == "not_flagged":
+        return "pass"
+    return "needs_review"
+
+
 def flatten_report(path: Path, report: dict[str, Any]) -> dict[str, Any]:
     hardware = report.get("hardware_sample", {})
     evaluation = report.get("evaluation", {})
+    raw_test_record = report.get("sample_test_record")
+    test_record = raw_test_record if isinstance(raw_test_record, dict) else {}
     readiness = _readiness_scenario(report)
     if not isinstance(hardware, dict):
         hardware = {}
@@ -104,6 +126,14 @@ def flatten_report(path: Path, report: dict[str, Any]) -> dict[str, Any]:
         "source_file": path.name,
         "ok": report.get("ok") is True,
         "status": _text(evaluation.get("status")),
+        "sample_run_status": sample_run_status(_text(evaluation.get("status")), raw_test_record),
+        "tested_at": _text(test_record.get("tested_at")),
+        "test_operator": _text(test_record.get("test_operator")),
+        "test_location": _text(test_record.get("test_location")),
+        "test_purpose": _text(test_record.get("test_purpose")),
+        "test_notes": _text(test_record.get("test_notes")),
+        "review_status": _text(test_record.get("review_status")),
+        "review_notes": _text(test_record.get("review_notes")),
         "pass_rate": evaluation.get("pass_rate", ""),
         "total_scenarios": evaluation.get("total_scenarios", ""),
         "passed_scenarios": evaluation.get("passed_scenarios", ""),
