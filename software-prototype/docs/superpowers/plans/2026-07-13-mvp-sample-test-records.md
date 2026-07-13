@@ -701,7 +701,7 @@ def sample_run_status(report_status: str, test_record: Any) -> str:
     return "pass"
 ```
 
-`complete_valid_sample_test_record` must reject any non-dictionary record; require the exact schema, a non-empty ISO 8601 `tested_at` with timezone offset, a non-empty string `test_operator`, nullable-or-non-empty-string `test_location`, one of `supplier_sample`/`regression`/`comparison`/`other` for `test_purpose`, nullable-or-non-empty-string `test_notes` with non-empty notes for `other`, exact `review_status=not_flagged`, and nullable-or-non-empty-string `review_notes`. Missing fields, wrong types, invalid or naive timestamps, unknown values, and failed conditional rules return `needs_review`; extra fields are ignored.
+`complete_valid_sample_test_record` must reject any non-dictionary record; require the exact schema, `tested_at` matching exactly `YYYY-MM-DDTHH:MM:SS` with optional `.1` to `.6` fractional digits followed by `Z` or `±HH:MM`, then standard-library parsing and timezone awareness, a non-empty string `test_operator`, nullable-or-non-empty-string `test_location`, one of `supplier_sample`/`regression`/`comparison`/`other` for `test_purpose`, nullable-or-non-empty-string `test_notes` with non-empty notes for `other`, exact `review_status=not_flagged`, and nullable-or-non-empty-string `review_notes`. Missing fields, wrong types, invalid or naive timestamps, unknown values, and failed conditional rules return `needs_review`; extra fields are ignored.
 
 - [ ] **Step 4: Flatten the record without mutating source reports**
 

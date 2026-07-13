@@ -7,6 +7,7 @@ import argparse
 import csv
 import io
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -93,8 +94,13 @@ def _non_empty_text(value: Any) -> bool:
 def _timezone_aware_iso_timestamp(value: Any) -> bool:
     if not _non_empty_text(value):
         return False
+    if re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})",
+        value,
+    ) is None:
+        return False
     try:
-        parsed = datetime.fromisoformat(value)
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return False
     return parsed.utcoffset() is not None

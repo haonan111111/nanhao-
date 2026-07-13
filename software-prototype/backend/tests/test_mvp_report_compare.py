@@ -231,6 +231,16 @@ class MvpReportCompareTests(unittest.TestCase):
             with self.subTest(record=record):
                 self.assertEqual("needs_review", compare.sample_run_status("pass", record))
 
+        for timestamp in (
+            "2026-07-13X10:30:00+08:00",
+            "2026-07-13 10:30:00+08:00",
+        ):
+            with self.subTest(timestamp=timestamp):
+                self.assertEqual(
+                    "needs_review",
+                    compare.sample_run_status("pass", {**valid_record, "tested_at": timestamp}),
+                )
+
         self.assertEqual("pass", compare.sample_run_status("pass", valid_record))
 
     def test_render_csv_outputs_reviewable_rows(self) -> None:

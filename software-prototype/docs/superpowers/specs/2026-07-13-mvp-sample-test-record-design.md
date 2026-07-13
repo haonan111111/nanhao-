@@ -82,7 +82,7 @@ CSV 新增 `sample_run_status`，用于测试表快速筛选，推导规则为�
 1. `evaluation.status` 不是 `pass` 时，`sample_run_status=blocked`。
 2. 自动场景通过时，只有 `sample_test_record` 完整且语义有效，才允许 `sample_run_status=pass`：
    - `schema_version` 必须是 `mvp.sample_test_record.v1`。
-   - `tested_at` 必须是非空、可解析且带时区偏移的 ISO 8601 字符串。
+   - `tested_at` 必须精确匹配 `YYYY-MM-DDTHH:MM:SS`，可选 `.1` 至 `.6` 位小数，随后必须是 `Z` 或 `±HH:MM`；再通过标准库解析并确认带时区偏移。
    - `test_operator` 必须是非空字符串；`test_location` 必须是 `null` 或非空字符串。
    - `test_purpose` 必须是 `supplier_sample`、`regression`、`comparison`、`other` 之一。
    - `test_notes` 必须是 `null` 或非空字符串；目的为 `other` 时必须为非空字符串。
