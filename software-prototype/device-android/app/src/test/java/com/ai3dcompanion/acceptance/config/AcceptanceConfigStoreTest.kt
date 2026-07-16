@@ -6,11 +6,29 @@ import org.junit.Test
 
 class AcceptanceConfigStoreTest {
     @Test
-    fun httpsWithAHostIsAcceptedForAllBuilds() {
-        assertEquals(
+    fun httpsAcceptsDnsStrictIpv4AndIpv6HostsForAllBuilds() {
+        val accepted = listOf(
             "https://backend.example.com/api",
-            AcceptanceConfigStore.normalizeBaseUrl("https://backend.example.com/api/", isDebugBuild = false),
+            "https://127.0.0.1",
+            "https://8.8.8.8:443/api",
+            "https://[2001:db8::1]/api",
         )
+
+        accepted.forEach { value ->
+            assertEquals(value, AcceptanceConfigStore.normalizeBaseUrl("$value/", isDebugBuild = false))
+        }
+    }
+
+    @Test
+    fun httpsRejectsAmbiguousNumericHosts() {
+        listOf(
+            "https://010.0.0.1",
+            "https://127.1",
+            "https://2130706433",
+            "https://999.1.1.1",
+            "https://1.2.3",
+            "https://1..2.3",
+        ).forEach { value -> assertInvalid(value, isDebugBuild = false) }
     }
 
     @Test

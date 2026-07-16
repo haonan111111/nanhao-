@@ -73,8 +73,17 @@ class HttpBackendClient internal constructor(
         val rejected = response.opt("rejected") as? JSONArray ?: protocolInvalid()
         val ackedIds = List(acked.length()) { index ->
             val entry = acked.opt(index) as? JSONObject ?: protocolInvalid()
-            val commandId = entry.opt("command_id") as? String ?: protocolInvalid()
-            commandId.takeIf { it.isNotBlank() } ?: protocolInvalid()
+            requireProtocolString(entry.opt("command_id"))
+        }
+        repeat(missing.length()) { index ->
+            requireProtocolString(missing.opt(index))
+        }
+        repeat(rejected.length()) { index ->
+            val entry = rejected.opt(index) as? JSONObject ?: protocolInvalid()
+            requireProtocolString(entry.opt("command_id"))
+            if (requireProtocolString(entry.opt("reason")) != REJECTED_REASON_DEVICE_MISMATCH) {
+                protocolInvalid()
+            }
         }
         if (missing.length() != 0 || rejected.length() != 0) return false
         if (ackedIds.size != commandIds.size || ackedIds.toSet().size != ackedIds.size) return false
@@ -190,6 +199,9 @@ class HttpBackendClient internal constructor(
         if (deviceId.isBlank()) inputInvalid()
     }
 
+    private fun requireProtocolString(value: Any?): String =
+        (value as? String)?.takeIf { it.isNotBlank() } ?: protocolInvalid()
+
     private fun inputInvalid(): Nothing = throw IllegalArgumentException("backend_input_invalid")
 
     private fun protocolInvalid(): Nothing = throw BackendClientException("backend_response_protocol_invalid")
@@ -199,5 +211,6 @@ class HttpBackendClient internal constructor(
         private const val TIMEOUT_MS = 5_000
         private const val PENDING_SCHEMA = "device.commands.pending.v1"
         private const val ACK_SCHEMA = "device.commands.ack.v1"
+        private const val REJECTED_REASON_DEVICE_MISMATCH = "device_mismatch"
     }
 }

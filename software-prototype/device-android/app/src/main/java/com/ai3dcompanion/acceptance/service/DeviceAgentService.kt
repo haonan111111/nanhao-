@@ -30,12 +30,14 @@ internal sealed interface DeviceAgentStartDecision {
     data class Configured(val config: AcceptanceConfig) : DeviceAgentStartDecision
 
     data object NotConfigured : DeviceAgentStartDecision
+
+    data object Failed : DeviceAgentStartDecision
 }
 
 internal fun decideDeviceAgentStart(loader: () -> AcceptanceConfig?): DeviceAgentStartDecision = try {
     loader()?.let(DeviceAgentStartDecision::Configured) ?: DeviceAgentStartDecision.NotConfigured
-} catch (_: RuntimeException) {
-    DeviceAgentStartDecision.NotConfigured
+} catch (_: Exception) {
+    DeviceAgentStartDecision.Failed
 }
 
 internal class DeviceAgentLifecycle(
@@ -66,10 +68,14 @@ internal class DeviceAgentWorker(
     private val finish: (DeviceAgentStatus) -> Unit,
 ) {
     fun run() {
-        var finalStatus = DeviceAgentStatus.STOPPED
+        var finalStatus = DeviceAgentStatus.FAILED
         try {
             runLoop()
-        } catch (_: Throwable) {
+            finalStatus = DeviceAgentStatus.STOPPED
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            finalStatus = DeviceAgentStatus.STOPPED
+        } catch (_: Exception) {
             finalStatus = DeviceAgentStatus.FAILED
         } finally {
             finish(finalStatus)
@@ -214,12 +220,17 @@ class DeviceAgentService : Service() {
         val isDebugBuild = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val store = AcceptanceConfigStore(this, isDebugBuild)
         val lifecycle = createLifecycle(store)
-        val decision = decideDeviceAgentStart(store::load)
-        if (decision is DeviceAgentStartDecision.NotConfigured) {
-            lifecycle.finish(DeviceAgentStatus.NOT_CONFIGURED)
-            return
+        val config = when (val decision = decideDeviceAgentStart(store::load)) {
+            is DeviceAgentStartDecision.Configured -> decision.config
+            DeviceAgentStartDecision.NotConfigured -> {
+                lifecycle.finish(DeviceAgentStatus.NOT_CONFIGURED)
+                return
+            }
+            DeviceAgentStartDecision.Failed -> {
+                lifecycle.finish(DeviceAgentStatus.FAILED)
+                return
+            }
         }
-        val config = (decision as DeviceAgentStartDecision.Configured).config
 
         stopRequested.set(false)
         worker.execute {

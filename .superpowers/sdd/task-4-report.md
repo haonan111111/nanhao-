@@ -285,3 +285,137 @@ LF-to-CRLF working-copy conversion notices for four tracked Kotlin files.
   denial behavior was not exercised in this handoff.
 - The Task 9 fail-closed action-runner limitation described above remains; this
   Task 4 fix hardens acknowledgement and service lifecycle behavior only.
+
+## Re-review Handoff: Protocol Edges
+
+The second Task 4 review reported one important URL-validation issue and two
+minor protocol/lifecycle issues. The fixes were implemented with tests first
+and without reverting the previous review hardening.
+
+### Re-review TDD Evidence
+
+The new JVM tests were run before production changes:
+
+```powershell
+.\gradlew.bat testDebugUnitTest --tests "*AcceptanceConfigStoreTest" --tests "*DeviceAgentLifecycleTest" --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+RED result: failed at `compileDebugUnitTestKotlin` because
+`DeviceAgentStartDecision.Failed` did not exist. The Kotlin daemon marker could
+not be created in the user-local directory; Gradle's compiler fallback exposed
+the expected missing-production-code error.
+
+The new Android HTTP tests were also run before production changes:
+
+```powershell
+.\gradlew.bat connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=com.ai3dcompanion.acceptance.network.HttpBackendClientTest' --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+RED result: 11 tests ran on `emulator-5554`, Android 12/API 31; 2 failed.
+`malformedMissingAckEntriesUseFixedProtocolError` and
+`malformedRejectedAckEntriesUseFixedProtocolError` both observed false instead
+of the required fixed protocol exception.
+
+After the minimum production fixes, the focused JVM regression was:
+
+```powershell
+.\gradlew.bat testDebugUnitTest --tests "*AcceptanceConfigStoreTest" --tests "*DeviceAgentLifecycleTest" --tests "*DeviceAgentLoopTest" --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+GREEN result: `BUILD SUCCESSFUL`; 3 suites, 18 tests, 0 failures, 0 errors,
+0 skipped. This includes 5 URL/config tests, 8 lifecycle tests, and 5 loop
+tests.
+
+The focused API 31 HTTP regression was:
+
+```powershell
+.\gradlew.bat connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=com.ai3dcompanion.acceptance.network.HttpBackendClientTest' --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+GREEN result: `BUILD SUCCESSFUL`; 11 tests, 0 failures, 0 errors, 0 skipped.
+
+### Re-review Implementation
+
+- HTTPS now rejects any host made only of decimal digits and dots unless it is
+  exactly four decimal octets in the range 0 through 255, with no leading zero
+  except the literal `0`. DNS names, strict IPv4, and URI-validated IPv6 remain
+  accepted over HTTPS.
+- ACK parsing validates every `missing` value as a nonblank string before
+  returning false. Every `rejected` value must be an object with a nonblank
+  string `command_id` and the backend ACK protocol reason
+  `device_mismatch`; malformed nested values throw only
+  `backend_response_protocol_invalid`.
+- Configuration load now maps absence or store-validated invalid data to
+  `NotConfigured`, while recoverable loader exceptions map to the fixed
+  `Failed` decision and persisted `failed` status.
+- `DeviceAgentWorker` restores the interrupt flag and finishes `stopped` for
+  `InterruptedException`, finishes `failed` for recoverable `Exception`, and
+  lets `Error` propagate after fixed failure recording and lifecycle cleanup.
+
+### Re-review Final Verification
+
+All commands ran from `software-prototype/device-android` with:
+
+```powershell
+$env:JAVA_HOME='D:\Android\jbr'
+$env:ANDROID_HOME='C:\Users\Administrator\AppData\Local\Android\Sdk'
+$env:ANDROID_SDK_ROOT=$env:ANDROID_HOME
+```
+
+```powershell
+.\gradlew.bat testDebugUnitTest --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+Result: `BUILD SUCCESSFUL`; 6 suites, 34 tests, 0 failures, 0 errors, 0
+skipped.
+
+```powershell
+.\gradlew.bat connectedDebugAndroidTest --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+Result: `BUILD SUCCESSFUL` on `emulator-5554`, Android 12/API 31; 27 tests,
+0 failures, 0 errors, 0 skipped.
+
+```powershell
+.\gradlew.bat lintDebug --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+Result: `BUILD SUCCESSFUL`; 0 errors and the same 2 non-blocking warnings:
+`AndroidGradlePluginVersion` and `MissingApplicationIcon`.
+
+```powershell
+.\gradlew.bat processDebugMainManifest processReleaseMainManifest --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+Result: `BUILD SUCCESSFUL`. The merged debug manifest has
+`usesCleartextTraffic=true`; the merged release manifest has
+`usesCleartextTraffic=false`. Both contain the required permissions and the
+non-exported `dataSync` service.
+
+```powershell
+.\gradlew.bat assembleDebug --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+Result: `BUILD SUCCESSFUL`. The debug APK is 2,645,927 bytes with SHA-256
+`32461881E605F873DD1E0C76BD694358E851FCFEB7E302D8DF71A2DFD79A648A`.
+
+### Re-review Self-review
+
+- Confirmed the rejected HTTPS examples `010.0.0.1`, `127.1`,
+  `2130706433`, and `999.1.1.1` cannot reach the HTTPS allow branch.
+- Confirmed valid HTTPS DNS, strict public/private IPv4, and IPv6 cases remain
+  covered and accepted.
+- Confirmed ACK arrays are fully validated before a nonempty `missing` or
+  `rejected` result returns false.
+- Confirmed `Error` is not caught by either start-decision or worker exception
+  handling and that worker cleanup executes from `finally`.
+- Confirmed no command payload, URL, token, or exception detail is persisted in
+  the new fixed statuses or exposed through backend protocol errors.
+
+### Re-review Concerns
+
+- Physical RK3588 behavior remains unverified.
+- The available emulator remains API 31; API 33+ notification permission
+  behavior was not exercised.
+- Kotlin compilation may log a user-local daemon marker access warning before
+  succeeding through the compiler fallback.

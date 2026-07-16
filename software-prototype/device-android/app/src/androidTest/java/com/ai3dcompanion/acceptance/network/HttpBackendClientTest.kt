@@ -72,7 +72,7 @@ class HttpBackendClientTest {
 
     @Test
     fun rejectedAckReturnsFalse() {
-        val response = """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[],"rejected":[{"command_id":"command-1","reason":"device_mismatch"}]}"""
+        val response = """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[],"rejected":[{"command_id":"command-1","reason":"device_mismatch","device_id":"other-device"}]}"""
 
         assertFalse(client(FakeConnection(URL("https://unused.invalid"), response)).acknowledge("device-1", listOf("command-1")))
     }
@@ -112,15 +112,34 @@ class HttpBackendClientTest {
             """{"schema_version":"device.commands.ack.v1","acked":[{"command_id":""}],"missing":[],"rejected":[]}""",
         )
 
-        malformedResponses.forEach { response ->
-            try {
-                client(FakeConnection(URL("https://unused.invalid"), response))
-                    .acknowledge("device-1", listOf("command-1"))
-                fail("Expected BackendClientException")
-            } catch (exception: BackendClientException) {
-                assertEquals("backend_response_protocol_invalid", exception.message)
-            }
-        }
+        malformedResponses.forEach(::assertAckProtocolInvalid)
+    }
+
+    @Test
+    fun malformedMissingAckEntriesUseFixedProtocolError() {
+        val malformedResponses = listOf(
+            """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[1],"rejected":[]}""",
+            """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[""],"rejected":[]}""",
+            """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[{}],"rejected":[]}""",
+        )
+
+        malformedResponses.forEach(::assertAckProtocolInvalid)
+    }
+
+    @Test
+    fun malformedRejectedAckEntriesUseFixedProtocolError() {
+        val malformedResponses = listOf(
+            """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[],"rejected":["command-1"]}""",
+            """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[],"rejected":[{}]}""",
+            """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[],"rejected":[{"command_id":1,"reason":"device_mismatch"}]}""",
+            """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[],"rejected":[{"command_id":"","reason":"device_mismatch"}]}""",
+            """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[],"rejected":[{"command_id":"command-1"}]}""",
+            """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[],"rejected":[{"command_id":"command-1","reason":1}]}""",
+            """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[],"rejected":[{"command_id":"command-1","reason":""}]}""",
+            """{"schema_version":"device.commands.ack.v1","acked":[],"missing":[],"rejected":[{"command_id":"command-1","reason":"expired"}]}""",
+        )
+
+        malformedResponses.forEach(::assertAckProtocolInvalid)
     }
 
     @Test
@@ -161,6 +180,16 @@ class HttpBackendClientTest {
             assertEquals(expected, exception.message)
             assertFalse(exception.message.orEmpty().contains("secret"))
             assertFalse(exception.message.orEmpty().contains(responseBody.take(16)))
+        }
+    }
+
+    private fun assertAckProtocolInvalid(responseBody: String) {
+        try {
+            client(FakeConnection(URL("https://unused.invalid"), responseBody))
+                .acknowledge("device-1", listOf("command-1"))
+            fail("Expected BackendClientException")
+        } catch (exception: BackendClientException) {
+            assertEquals("backend_response_protocol_invalid", exception.message)
         }
     }
 

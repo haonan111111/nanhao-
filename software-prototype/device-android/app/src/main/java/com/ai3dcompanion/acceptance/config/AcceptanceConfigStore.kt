@@ -114,6 +114,7 @@ class AcceptanceConfigStore(
             val host = uri.host?.removePrefix("[")?.removeSuffix("]")?.lowercase() ?: invalidBaseUrl()
             if (uri.isOpaque || uri.userInfo != null || uri.fragment != null || uri.query != null) invalidBaseUrl()
             if (uri.port !in -1..65_535) invalidBaseUrl()
+            if (isAmbiguousNumericHost(host)) invalidBaseUrl()
 
             val allowed = when (scheme) {
                 "https" -> true
@@ -132,6 +133,9 @@ class AcceptanceConfigStore(
                 (octets[0] == 172 && octets[1] in 16..31) ||
                 (octets[0] == 192 && octets[1] == 168)
         }
+
+        private fun isAmbiguousNumericHost(host: String): Boolean =
+            host.all { it.isDigit() || it == '.' } && parseUnambiguousIpv4(host) == null
 
         private fun parseUnambiguousIpv4(host: String): List<Int>? {
             val parts = host.split('.')
