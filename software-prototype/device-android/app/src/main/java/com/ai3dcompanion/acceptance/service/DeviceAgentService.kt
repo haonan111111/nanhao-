@@ -17,12 +17,65 @@ import com.ai3dcompanion.acceptance.command.ExecutionOutcome
 import com.ai3dcompanion.acceptance.command.JournalState
 import com.ai3dcompanion.acceptance.command.SharedPreferencesCommandJournal
 import com.ai3dcompanion.acceptance.config.AcceptanceConfigStore
+import com.ai3dcompanion.acceptance.config.AcceptanceConfig
+import com.ai3dcompanion.acceptance.config.DeviceAgentStatus
 import com.ai3dcompanion.acceptance.network.BackendClient
 import com.ai3dcompanion.acceptance.network.HttpBackendClient
 import com.ai3dcompanion.acceptance.network.RetryPolicy
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
+
+internal sealed interface DeviceAgentStartDecision {
+    data class Configured(val config: AcceptanceConfig) : DeviceAgentStartDecision
+
+    data object NotConfigured : DeviceAgentStartDecision
+}
+
+internal fun decideDeviceAgentStart(loader: () -> AcceptanceConfig?): DeviceAgentStartDecision = try {
+    loader()?.let(DeviceAgentStartDecision::Configured) ?: DeviceAgentStartDecision.NotConfigured
+} catch (_: RuntimeException) {
+    DeviceAgentStartDecision.NotConfigured
+}
+
+internal class DeviceAgentLifecycle(
+    private val recordStatus: (DeviceAgentStatus) -> Unit,
+    private val resetLoopStarted: () -> Unit,
+    private val stopForeground: () -> Unit,
+    private val stopService: () -> Unit,
+) {
+    fun finish(status: DeviceAgentStatus) {
+        try {
+            recordStatus(status)
+        } finally {
+            try {
+                resetLoopStarted()
+            } finally {
+                try {
+                    stopForeground()
+                } finally {
+                    stopService()
+                }
+            }
+        }
+    }
+}
+
+internal class DeviceAgentWorker(
+    private val runLoop: () -> Unit,
+    private val finish: (DeviceAgentStatus) -> Unit,
+) {
+    fun run() {
+        var finalStatus = DeviceAgentStatus.STOPPED
+        try {
+            runLoop()
+        } catch (_: Throwable) {
+            finalStatus = DeviceAgentStatus.FAILED
+        } finally {
+            finish(finalStatus)
+        }
+    }
+}
 
 internal class DeviceAgentLoop(
     private val backendClient: BackendClient,
@@ -142,6 +195,7 @@ class DeviceAgentService : Service() {
             }
             ACTION_STOP -> {
                 stopRequested.set(true)
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 START_NOT_STICKY
             }
@@ -158,27 +212,42 @@ class DeviceAgentService : Service() {
     private fun startLoopIfConfigured() {
         if (!loopStarted.compareAndSet(false, true)) return
         val isDebugBuild = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        val config = AcceptanceConfigStore(this, isDebugBuild).load()
-        if (config == null) {
-            loopStarted.set(false)
+        val store = AcceptanceConfigStore(this, isDebugBuild)
+        val lifecycle = createLifecycle(store)
+        val decision = decideDeviceAgentStart(store::load)
+        if (decision is DeviceAgentStartDecision.NotConfigured) {
+            lifecycle.finish(DeviceAgentStatus.NOT_CONFIGURED)
             return
         }
+        val config = (decision as DeviceAgentStartDecision.Configured).config
 
         stopRequested.set(false)
         worker.execute {
-            val journal = SharedPreferencesCommandJournal(this)
-            val commandExecutor = CommandExecutor(config.deviceId, journal, unavailableActionRunner)
-            DeviceAgentLoop(
-                backendClient = HttpBackendClient(config.baseUrl),
-                commandExecutor = commandExecutor,
-                commandJournal = journal,
-                deviceId = config.deviceId,
-                pollIntervalMs = config.pollIntervalMs,
-                stopRequested = stopRequested::get,
+            DeviceAgentWorker(
+                runLoop = {
+                    store.recordDeviceAgentStatus(DeviceAgentStatus.RUNNING)
+                    val journal = SharedPreferencesCommandJournal(this)
+                    val commandExecutor = CommandExecutor(config.deviceId, journal, unavailableActionRunner)
+                    DeviceAgentLoop(
+                        backendClient = HttpBackendClient(config.baseUrl),
+                        commandExecutor = commandExecutor,
+                        commandJournal = journal,
+                        deviceId = config.deviceId,
+                        pollIntervalMs = config.pollIntervalMs,
+                        stopRequested = stopRequested::get,
+                    ).run()
+                },
+                finish = lifecycle::finish,
             ).run()
-            loopStarted.set(false)
         }
     }
+
+    private fun createLifecycle(store: AcceptanceConfigStore) = DeviceAgentLifecycle(
+        recordStatus = store::recordDeviceAgentStatus,
+        resetLoopStarted = { loopStarted.set(false) },
+        stopForeground = { stopForeground(STOP_FOREGROUND_REMOVE) },
+        stopService = ::stopSelf,
+    )
 
     private fun startInForeground() {
         val manager = getSystemService(NotificationManager::class.java)

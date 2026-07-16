@@ -78,6 +78,62 @@ class HttpBackendClientTest {
     }
 
     @Test
+    fun exactAckSetReturnsTrueRegardlessOfResponseOrder() {
+        val response = """{"schema_version":"device.commands.ack.v1","acked":[{"command_id":"command-2","type":"audio_tts"},{"command_id":"command-1","type":"avatar_state"}],"missing":[],"rejected":[]}"""
+
+        assertTrue(
+            client(FakeConnection(URL("https://unused.invalid"), response))
+                .acknowledge("device-1", listOf("command-1", "command-2")),
+        )
+    }
+
+    @Test
+    fun missingAckReturnsFalse() {
+        val response = """{"schema_version":"device.commands.ack.v1","acked":[],"missing":["command-1"],"rejected":[]}"""
+
+        assertFalse(client(FakeConnection(URL("https://unused.invalid"), response)).acknowledge("device-1", listOf("command-1")))
+    }
+
+    @Test
+    fun duplicateAndUnexpectedAckIdsReturnFalse() {
+        val duplicate = """{"schema_version":"device.commands.ack.v1","acked":[{"command_id":"command-1"},{"command_id":"command-1"}],"missing":[],"rejected":[]}"""
+        val unexpected = """{"schema_version":"device.commands.ack.v1","acked":[{"command_id":"command-2"}],"missing":[],"rejected":[]}"""
+
+        assertFalse(client(FakeConnection(URL("https://unused.invalid"), duplicate)).acknowledge("device-1", listOf("command-1")))
+        assertFalse(client(FakeConnection(URL("https://unused.invalid"), unexpected)).acknowledge("device-1", listOf("command-1")))
+    }
+
+    @Test
+    fun malformedAckEntriesUseFixedProtocolError() {
+        val malformedResponses = listOf(
+            """{"schema_version":"device.commands.ack.v1","acked":["command-1"],"missing":[],"rejected":[]}""",
+            """{"schema_version":"device.commands.ack.v1","acked":[{}],"missing":[],"rejected":[]}""",
+            """{"schema_version":"device.commands.ack.v1","acked":[{"command_id":1}],"missing":[],"rejected":[]}""",
+            """{"schema_version":"device.commands.ack.v1","acked":[{"command_id":""}],"missing":[],"rejected":[]}""",
+        )
+
+        malformedResponses.forEach { response ->
+            try {
+                client(FakeConnection(URL("https://unused.invalid"), response))
+                    .acknowledge("device-1", listOf("command-1"))
+                fail("Expected BackendClientException")
+            } catch (exception: BackendClientException) {
+                assertEquals("backend_response_protocol_invalid", exception.message)
+            }
+        }
+    }
+
+    @Test
+    fun duplicateRequestedAckIdsAreRejectedBeforeTransport() {
+        try {
+            client().acknowledge("device-1", listOf("command-1", "command-1"))
+            fail("Expected IllegalArgumentException")
+        } catch (exception: IllegalArgumentException) {
+            assertEquals("backend_input_invalid", exception.message)
+        }
+    }
+
+    @Test
     fun malformedNonObjectAndOversizedResponsesUseFixedSanitizedErrors() {
         assertBackendError("backend_response_not_object", responseBody = "[]")
         assertBackendError("backend_response_malformed", responseBody = "{")
@@ -148,8 +204,12 @@ class HttpBackendClientTest {
     private fun ackResponse(): String = """
         {
           "schema_version":"device.commands.ack.v1",
-          "acked":[],
-          "missing":["command-1"],
+          "acked":[{
+            "command_id":"command-1",
+            "type":"avatar_state",
+            "payload":{"state":"speaking"}
+          }],
+          "missing":[],
           "rejected":[]
         }
     """.trimIndent()

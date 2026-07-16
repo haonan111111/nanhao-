@@ -16,6 +16,13 @@ enum class NotificationPermissionStatus(val storedValue: String) {
     DENIED("denied"),
 }
 
+enum class DeviceAgentStatus(val storedValue: String) {
+    NOT_CONFIGURED("not_configured"),
+    RUNNING("running"),
+    STOPPED("stopped"),
+    FAILED("failed"),
+}
+
 class AcceptanceConfigStore(
     context: Context,
     private val isDebugBuild: Boolean,
@@ -73,6 +80,17 @@ class AcceptanceConfigStore(
             ?: NotificationPermissionStatus.NOT_REQUESTED
     }
 
+    fun recordDeviceAgentStatus(status: DeviceAgentStatus) {
+        check(
+            preferences.edit().putString(DEVICE_AGENT_STATUS_KEY, status.storedValue).commit(),
+        ) { "acceptance_config_commit_failed" }
+    }
+
+    fun deviceAgentStatus(): DeviceAgentStatus? {
+        val stored = preferences.getString(DEVICE_AGENT_STATUS_KEY, null)
+        return DeviceAgentStatus.entries.firstOrNull { it.storedValue == stored }
+    }
+
     companion object {
         const val DEFAULT_POLL_INTERVAL_MS = 1_000L
         const val MIN_POLL_INTERVAL_MS = 250L
@@ -83,6 +101,7 @@ class AcceptanceConfigStore(
         private const val DEVICE_ID_KEY = "device_id"
         private const val POLL_INTERVAL_KEY = "poll_interval_ms"
         private const val NOTIFICATION_PERMISSION_KEY = "notification_permission_status"
+        private const val DEVICE_AGENT_STATUS_KEY = "device_agent_status"
 
         fun normalizeBaseUrl(value: String, isDebugBuild: Boolean): String {
             val candidate = value.trim().trimEnd('/')

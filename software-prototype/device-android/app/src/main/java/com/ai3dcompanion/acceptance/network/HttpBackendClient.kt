@@ -52,7 +52,13 @@ class HttpBackendClient internal constructor(
 
     override fun acknowledge(deviceId: String, commandIds: List<String>): Boolean {
         requireDeviceId(deviceId)
-        if (commandIds.isEmpty() || commandIds.any { it.isBlank() }) inputInvalid()
+        if (
+            commandIds.isEmpty() ||
+            commandIds.any { it.isBlank() } ||
+            commandIds.toSet().size != commandIds.size
+        ) {
+            inputInvalid()
+        }
         val response = requestObject(
             path = "/device/commands/ack",
             method = "POST",
@@ -62,10 +68,17 @@ class HttpBackendClient internal constructor(
             },
         )
         if (response.optString("schema_version") != ACK_SCHEMA) protocolInvalid()
-        response.opt("acked") as? JSONArray ?: protocolInvalid()
-        response.opt("missing") as? JSONArray ?: protocolInvalid()
+        val acked = response.opt("acked") as? JSONArray ?: protocolInvalid()
+        val missing = response.opt("missing") as? JSONArray ?: protocolInvalid()
         val rejected = response.opt("rejected") as? JSONArray ?: protocolInvalid()
-        return rejected.length() == 0
+        val ackedIds = List(acked.length()) { index ->
+            val entry = acked.opt(index) as? JSONObject ?: protocolInvalid()
+            val commandId = entry.opt("command_id") as? String ?: protocolInvalid()
+            commandId.takeIf { it.isNotBlank() } ?: protocolInvalid()
+        }
+        if (missing.length() != 0 || rejected.length() != 0) return false
+        if (ackedIds.size != commandIds.size || ackedIds.toSet().size != ackedIds.size) return false
+        return ackedIds.toSet() == commandIds.toSet()
     }
 
     override fun postEvent(deviceId: String, type: String, detail: String): Boolean {

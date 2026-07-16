@@ -178,3 +178,110 @@ line-ending conversion notice for tracked files.
 - Per the existing multi-task plan, Task 9 wires renderer and audio controllers into the service. Task 4 therefore uses a fail-closed action runner: it never reports local execution success or acknowledges a command until that later wiring exists. The loop's success/ack contract is covered with injected executors in unit tests.
 - Some compile runs could not create the Kotlin daemon marker under the user-local Kotlin directory and automatically used the compiler fallback. The builds and tests completed successfully; no project files were changed to work around this machine-level condition.
 - Lint retains two non-blocking warnings: Gradle update availability and the pre-existing missing application icon.
+
+## Fix Handoff: Review Hardening
+
+The in-progress review fix was taken over without reverting or replacing its
+uncommitted work. The existing changes were inspected against all three review
+findings before regression testing. No additional production change was needed
+after that inspection.
+
+All commands below ran from `software-prototype/device-android` with:
+
+```powershell
+$env:JAVA_HOME='D:\Android\jbr'
+$env:ANDROID_HOME='C:\Users\Administrator\AppData\Local\Android\Sdk'
+$env:ANDROID_SDK_ROOT=$env:ANDROID_HOME
+```
+
+Focused service regression:
+
+```powershell
+.\gradlew.bat testDebugUnitTest --tests "*DeviceAgentLifecycleTest" --tests "*DeviceAgentLoopTest" --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+Result: `BUILD SUCCESSFUL`; 2 suites, 9 tests, 0 failures, 0 errors, 0
+skipped. This includes 4 lifecycle tests and 5 loop tests.
+
+API 31 HTTP regression:
+
+```powershell
+.\gradlew.bat connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=com.ai3dcompanion.acceptance.network.HttpBackendClientTest' --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+Result: `BUILD SUCCESSFUL` on `emulator-5554`, Android 12/API 31; 9 tests,
+0 failures, 0 errors, 0 skipped.
+
+Full JVM regression:
+
+```powershell
+.\gradlew.bat testDebugUnitTest --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+Result: `BUILD SUCCESSFUL`; 6 suites, 29 tests, 0 failures, 0 errors, 0
+skipped.
+
+Full instrumentation regression:
+
+```powershell
+.\gradlew.bat connectedDebugAndroidTest --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+Result: `BUILD SUCCESSFUL` on `emulator-5554`, Android 12/API 31; 25 tests,
+0 failures, 0 errors, 0 skipped.
+
+Lint, manifest, and package verification:
+
+```powershell
+.\gradlew.bat lintDebug --no-daemon --console=plain --stacktrace --max-workers=4
+.\gradlew.bat processDebugMainManifest processReleaseMainManifest --no-daemon --console=plain --stacktrace --max-workers=4
+.\gradlew.bat assembleDebug --no-daemon --console=plain --stacktrace --max-workers=4
+```
+
+Results: all three commands completed with `BUILD SUCCESSFUL`. Lint reports
+0 errors and 2 existing non-blocking warnings (`AndroidGradlePluginVersion`
+and `MissingApplicationIcon`). The merged debug manifest permits cleartext;
+the merged release manifest sets `usesCleartextTraffic=false`. Both retain the
+required foreground-service permissions and the non-exported `dataSync`
+service. The debug APK is 2,644,419 bytes with SHA-256
+`CF5CBB051CE05D4D2FD2DE614DCFB5A6E5DD0EBFD5C09F8EC756B3F2E8339ED9`.
+
+Final repository check:
+
+```powershell
+git diff --check
+```
+
+Result: exit code 0 with no whitespace errors. Git emitted only the existing
+LF-to-CRLF working-copy conversion notices for four tracked Kotlin files.
+
+### Fix Self-review
+
+- `acknowledge()` rejects an empty request, blank IDs, and duplicate requested
+  IDs before transport. It returns true only when `missing` and `rejected` are
+  empty and the nonblank, well-formed `acked.command_id` values form the exact
+  requested set with no duplicates or unexpected IDs.
+- The HTTP tests cover exact matches in a different order, backend missing and
+  rejected IDs, duplicate and unexpected acked IDs, malformed ack entries, and
+  duplicate requested IDs. `DeviceAgentLoopTest` separately proves a false
+  backend acknowledgement leaves the journal in `SUCCEEDED`, not
+  `ACKNOWLEDGED`.
+- An unconfigured or invalid foreground start maps to the fixed
+  `not_configured` status, resets `loopStarted`, removes the foreground
+  notification, and calls `stopSelf`.
+- Loop setup and execution run inside `DeviceAgentWorker`; any unexpected
+  throwable selects only the fixed `failed` status, and lifecycle cleanup runs
+  from `finally`. Nested `finally` blocks preserve reset, notification removal,
+  and `stopSelf` cleanup even if an earlier lifecycle action throws.
+- Git scope remains limited to the five inherited Task 4 fix files/tests, the
+  new lifecycle regression test, and this report. No unrelated work was
+  reverted or modified.
+
+### Fix Handoff Concerns
+
+- Physical RK3588 behavior remains unverified. Emulator evidence does not
+  satisfy physical-device acceptance.
+- The available emulator is API 31. API 33+ notification permission grant and
+  denial behavior was not exercised in this handoff.
+- The Task 9 fail-closed action-runner limitation described above remains; this
+  Task 4 fix hardens acknowledgement and service lifecycle behavior only.
