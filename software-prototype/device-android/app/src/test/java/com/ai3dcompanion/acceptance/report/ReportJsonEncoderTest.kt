@@ -3,8 +3,10 @@ package com.ai3dcompanion.acceptance.report
 import com.ai3dcompanion.acceptance.model.AcceptanceCheck
 import com.ai3dcompanion.acceptance.model.AcceptanceReport
 import com.ai3dcompanion.acceptance.model.CheckStatus
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class ReportJsonEncoderTest {
@@ -90,4 +92,35 @@ class ReportJsonEncoderTest {
         assertTrue(json.contains("\"overall_status\":\"pass\""))
         assertTrue(json.indexOf("\"a_metric\"") < json.indexOf("\"z_metric\""))
     }
+
+    @Test
+    fun reportPreservesValidSurrogatePairsAndRejectsLoneSurrogates() {
+        val validJson = ReportJsonEncoder.encode(report(deviceId = "device-\uD83D\uDE80"))
+        assertTrue(validJson.contains("\"device_id\":\"device-\uD83D\uDE80\""))
+
+        listOf("\uD800", "\uDC00").forEach { invalidUtf16 ->
+            try {
+                ReportJsonEncoder.encode(report(deviceId = invalidUtf16))
+                fail("Expected lone surrogate to be rejected")
+            } catch (exception: IllegalArgumentException) {
+                assertEquals("report_json_invalid_utf16", exception.message)
+            }
+        }
+    }
+
+    private fun report(deviceId: String): AcceptanceReport = AcceptanceReport(
+        runId = "run-1",
+        deviceId = deviceId,
+        supplier = "vendor",
+        sampleId = "sample-1",
+        boardModel = "RK3588",
+        firmwareVersion = "fw-1",
+        appVersion = "0.1.0",
+        androidBuild = "12",
+        startedAt = "2026-07-15T00:00:00Z",
+        endedAt = null,
+        checks = emptyList(),
+        metrics = emptyMap(),
+        overallStatus = CheckStatus.NOT_RUN,
+    )
 }

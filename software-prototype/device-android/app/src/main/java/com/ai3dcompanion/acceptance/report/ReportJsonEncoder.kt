@@ -93,7 +93,19 @@ object ReportJsonEncoder {
 
     private fun StringBuilder.appendQuoted(value: String) {
         append('"')
-        value.forEach { character ->
+        var index = 0
+        while (index < value.length) {
+            val character = value[index]
+            if (Character.isHighSurrogate(character)) {
+                require(index + 1 < value.length && Character.isLowSurrogate(value[index + 1])) {
+                    "report_json_invalid_utf16"
+                }
+                append(character)
+                append(value[index + 1])
+                index += 2
+                continue
+            }
+            require(!Character.isLowSurrogate(character)) { "report_json_invalid_utf16" }
             when (character) {
                 '"' -> append("\\\"")
                 '\\' -> append("\\\\")
@@ -111,6 +123,7 @@ object ReportJsonEncoder {
                     }
                 }
             }
+            index += 1
         }
         append('"')
     }
