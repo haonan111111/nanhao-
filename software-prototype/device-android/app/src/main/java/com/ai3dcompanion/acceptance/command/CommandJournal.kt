@@ -4,6 +4,8 @@ enum class JournalState { RECEIVED, EXECUTING, SUCCEEDED, ACKNOWLEDGED, INDETERM
 
 enum class JournalRegistration { RECEIVED, EXISTING, CONFLICT }
 
+class CommandJournalStorageException : IllegalStateException("command_journal_storage_corrupt")
+
 interface CommandJournal {
     fun state(commandId: String): JournalState?
     fun register(command: DeviceCommand): JournalRegistration

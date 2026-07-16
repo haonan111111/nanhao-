@@ -85,9 +85,7 @@ object DeviceCommandJsonParser {
         optionalPositiveInteger(command, "ttl_ms", 1, 300_000)
         optionalPositiveInteger(command, "attempt_count", 0, Int.MAX_VALUE)
         optionalPositiveInteger(command, "max_attempts", 1, 10)
-        if (command.has("last_delivered_at") && !command.isNull("last_delivered_at")) {
-            requiredString(command, "last_delivered_at")
-        }
+        optionalString(command, "last_delivered_at")
     }
 
     private fun parseAvatarPayload(payload: JSONObject): AvatarStatePayload {
@@ -139,11 +137,14 @@ object DeviceCommandJsonParser {
         ?: invalid()
 
     private fun optionalString(json: JSONObject, field: String) {
-        if (json.has(field) && !json.isNull(field)) requiredString(json, field)
+        if (!json.has(field)) return
+        if (json.isNull(field)) invalid()
+        requiredString(json, field)
     }
 
     private fun optionalPositiveInteger(json: JSONObject, field: String, minimum: Int, maximum: Int): Int? {
-        if (!json.has(field) || json.isNull(field)) return null
+        if (!json.has(field)) return null
+        if (json.isNull(field)) invalid()
         val value = json.opt(field)
         if (value !is Int && value !is Long) invalid()
         val longValue = (value as Number).toLong()

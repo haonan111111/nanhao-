@@ -11,6 +11,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class SharedPreferencesCommandJournalTest {
@@ -40,6 +44,15 @@ class SharedPreferencesCommandJournalTest {
     fun parserRejectsNonMockAudioAndNonNullAudioSourcesAsUnsupported() {
         assertParseFails(audioJson(mode = "url"), "unsupported")
         assertParseFails(audioJson(audioUrl = "https://example.invalid/audio.mp3"), "unsupported")
+    }
+
+    @Test
+    fun parserRejectsExplicitNullForNonNullableOptionalEnvelopeFields() {
+        listOf("time", "ttl_ms", "attempt_count", "max_attempts", "last_delivered_at").forEach { field ->
+            val command = JSONObject(avatarJson()).put(field, JSONObject.NULL).toString()
+
+            assertParseFails(command, "invalid")
+        }
     }
 
     @Test
@@ -84,6 +97,72 @@ class SharedPreferencesCommandJournalTest {
 
         assertEquals(null, journal.state("command-1000"))
         assertEquals(JournalState.RECEIVED, journal.state("command-0000"))
+    }
+
+    @Test
+    fun twoJournalInstancesExecuteOneCommandOnlyOnce() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val preferencesName = "command-journal-concurrency"
+        context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE).edit().clear().commit()
+        val command = DeviceCommandJsonParser.parse(avatarJson())
+        val actionCount = AtomicInteger()
+        val start = CountDownLatch(1)
+        val completed = CountDownLatch(2)
+        val outcomes = Array(2) { AtomicReference<ExecutionOutcome>() }
+        val first = CommandExecutor("device-1", SharedPreferencesCommandJournal(context, preferencesName)) {
+            actionCount.incrementAndGet()
+            true
+        }
+        val second = CommandExecutor("device-1", SharedPreferencesCommandJournal(context, preferencesName)) {
+            actionCount.incrementAndGet()
+            true
+        }
+
+        listOf(first, second).forEachIndexed { index, executor ->
+            Thread {
+                start.await()
+                outcomes[index].set(executor.execute(command, 0L))
+                completed.countDown()
+            }.start()
+        }
+        start.countDown()
+
+        assertTrue(completed.await(5, TimeUnit.SECONDS))
+        assertEquals(1, actionCount.get())
+        assertTrue(outcomes.map { it.get().code }.containsAll(listOf("executed", "ack_only")))
+    }
+
+    @Test
+    fun malformedRootAndEntryFailClosedWithoutExecutingOrAcknowledging() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        listOf(
+            "{",
+            """{"command-1":{"command_id":"command-1","state":"SUCCEEDED"}}""",
+        ).forEachIndexed { index, corruptedEntries ->
+            val preferencesName = "command-journal-corrupt-$index"
+            context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
+                .edit()
+                .putString("command_entries", corruptedEntries)
+                .commit()
+            var actionCount = 0
+            val executor = CommandExecutor("device-1", SharedPreferencesCommandJournal(context, preferencesName)) {
+                actionCount += 1
+                true
+            }
+
+            val outcome = executor.execute(DeviceCommand(
+                commandId = "command-1",
+                requestId = "request-1",
+                deviceId = "device-1",
+                type = "audio_tts",
+                expiresAtEpochMs = 1L,
+                payload = AudioTtsPayload("private tts text", "default", "mock", "mock_tts"),
+            ), 0L)
+
+            assertEquals(ExecutionOutcome(false, false, "storage_corrupt"), outcome)
+            assertEquals(0, actionCount)
+            assertFalse(outcome.code.contains("private"))
+        }
     }
 
     private fun assertParseFails(json: String, expectedCode: String) {

@@ -1,7 +1,6 @@
 package com.ai3dcompanion.acceptance.command
 
 import android.content.Context
-import android.content.SharedPreferences
 import org.json.JSONObject
 
 class SharedPreferencesCommandJournal(
@@ -11,11 +10,11 @@ class SharedPreferencesCommandJournal(
 ) : CommandJournal {
     private val preferences = context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
 
-    @Synchronized
-    override fun state(commandId: String): JournalState? = readEntries()[commandId]?.state
+    override fun state(commandId: String): JournalState? = synchronized(STORE_LOCK) {
+        readEntries()[commandId]?.state
+    }
 
-    @Synchronized
-    override fun register(command: DeviceCommand): JournalRegistration {
+    override fun register(command: DeviceCommand): JournalRegistration = synchronized(STORE_LOCK) {
         val entries = readEntries()
         val digest = command.payloadDigest()
         val existing = entries[command.commandId]
@@ -37,8 +36,7 @@ class SharedPreferencesCommandJournal(
         return JournalRegistration.RECEIVED
     }
 
-    @Synchronized
-    override fun transition(commandId: String, expected: JournalState?, next: JournalState): Boolean {
+    override fun transition(commandId: String, expected: JournalState?, next: JournalState): Boolean = synchronized(STORE_LOCK) {
         val entries = readEntries()
         val existing = entries[commandId] ?: return false
         if (existing.state != expected) return false
@@ -48,8 +46,7 @@ class SharedPreferencesCommandJournal(
         return true
     }
 
-    @Synchronized
-    override fun prune(maxEntries: Int) {
+    override fun prune(maxEntries: Int) = synchronized(STORE_LOCK) {
         require(maxEntries >= 0) { "command_journal_prune_limit_invalid" }
         val entries = readEntries()
         if (entries.size <= maxEntries) return
@@ -67,25 +64,29 @@ class SharedPreferencesCommandJournal(
         val json = try {
             JSONObject(rawEntries)
         } catch (_: Exception) {
-            return linkedMapOf()
+            corrupt()
         }
         val entries = linkedMapOf<String, JournalEntry>()
         val keys = json.keys()
         while (keys.hasNext()) {
             val commandId = keys.next()
-            val entry = json.opt(commandId) as? JSONObject ?: continue
-            val storedCommandId = entry.opt("command_id") as? String ?: continue
+            val entry = json.opt(commandId) as? JSONObject ?: corrupt()
+            val storedCommandId = entry.opt("command_id") as? String ?: corrupt()
             val state = (entry.opt("state") as? String)?.let { value ->
                 try {
                     JournalState.valueOf(value)
                 } catch (_: IllegalArgumentException) {
                     null
                 }
-            } ?: continue
-            val updatedEpochMs = (entry.opt("updated_epoch_ms") as? Number)?.toLong() ?: continue
-            val type = entry.opt("type") as? String ?: continue
-            val payloadDigest = entry.opt("payload_digest") as? String ?: continue
-            if (storedCommandId != commandId || type.isBlank() || !DIGEST_PATTERN.matches(payloadDigest)) continue
+            } ?: corrupt()
+            val updatedEpochMs = when (val value = entry.opt("updated_epoch_ms")) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> corrupt()
+            }
+            val type = entry.opt("type") as? String ?: corrupt()
+            val payloadDigest = entry.opt("payload_digest") as? String ?: corrupt()
+            if (commandId.isBlank() || storedCommandId != commandId || type.isBlank() || !DIGEST_PATTERN.matches(payloadDigest)) corrupt()
             entries[commandId] = JournalEntry(state, updatedEpochMs, type, payloadDigest)
         }
         return entries
@@ -113,8 +114,11 @@ class SharedPreferencesCommandJournal(
     )
 
     private companion object {
+        val STORE_LOCK = Any()
         const val DEFAULT_PREFERENCES_NAME = "device_command_journal"
         const val ENTRIES_KEY = "command_entries"
         val DIGEST_PATTERN = Regex("[0-9a-f]{64}")
     }
+
+    private fun corrupt(): Nothing = throw CommandJournalStorageException()
 }

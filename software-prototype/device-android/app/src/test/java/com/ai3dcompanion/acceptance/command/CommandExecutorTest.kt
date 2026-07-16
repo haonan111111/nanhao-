@@ -135,6 +135,20 @@ class CommandExecutorTest {
         assertEquals(0, actionCount)
     }
 
+    @Test
+    fun storageCorruptionIsNotExecutedOrAcknowledged() {
+        var actionCount = 0
+        val executor = CommandExecutor("device-1", StorageCorruptJournal()) {
+            actionCount += 1
+            true
+        }
+
+        val outcome = executor.execute(audioCommand(), NOW)
+
+        assertEquals(ExecutionOutcome(false, false, "storage_corrupt"), outcome)
+        assertEquals(0, actionCount)
+    }
+
     private fun avatarCommand(
         deviceId: String = "device-1",
         expiresAtEpochMs: Long = NOW + 1,
@@ -188,6 +202,17 @@ class CommandExecutorTest {
         override fun prune(maxEntries: Int) = Unit
 
         private data class Entry(val state: JournalState, val type: String, val digest: String)
+    }
+
+    private class StorageCorruptJournal : CommandJournal {
+        override fun state(commandId: String): JournalState? = throw CommandJournalStorageException()
+
+        override fun register(command: DeviceCommand): JournalRegistration = throw CommandJournalStorageException()
+
+        override fun transition(commandId: String, expected: JournalState?, next: JournalState): Boolean =
+            throw CommandJournalStorageException()
+
+        override fun prune(maxEntries: Int) = throw CommandJournalStorageException()
     }
 
     private companion object {

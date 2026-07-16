@@ -9,28 +9,32 @@ class CommandExecutor(
     private val journal: CommandJournal,
     private val actionRunner: CommandActionRunner,
 ) {
-    fun execute(command: DeviceCommand, nowEpochMs: Long): ExecutionOutcome {
+    fun execute(command: DeviceCommand, nowEpochMs: Long): ExecutionOutcome = synchronized(executionLock(command.commandId)) {
         if (!isValid(command)) return outcome(false, false, "invalid")
         if (!isSupported(command)) return outcome(false, false, "unsupported")
         if (command.expiresAtEpochMs <= nowEpochMs) return outcome(false, false, "expired")
         if (command.deviceId != expectedDeviceId) return outcome(false, false, "device_mismatch")
 
-        when (journal.register(command)) {
-            JournalRegistration.CONFLICT -> return outcome(false, false, "conflict")
-            JournalRegistration.RECEIVED -> journal.prune()
-            JournalRegistration.EXISTING -> Unit
-        }
-
-        return when (journal.state(command.commandId)) {
-            JournalState.SUCCEEDED -> outcome(true, true, "ack_only")
-            JournalState.ACKNOWLEDGED -> outcome(true, false, "already_acknowledged")
-            JournalState.INDETERMINATE -> outcome(false, false, "indeterminate")
-            JournalState.EXECUTING -> {
-                journal.transition(command.commandId, JournalState.EXECUTING, JournalState.INDETERMINATE)
-                outcome(false, false, "indeterminate")
+        try {
+            when (journal.register(command)) {
+                JournalRegistration.CONFLICT -> return outcome(false, false, "conflict")
+                JournalRegistration.RECEIVED -> journal.prune()
+                JournalRegistration.EXISTING -> Unit
             }
-            JournalState.RECEIVED -> executeReceived(command)
-            null -> outcome(false, false, "indeterminate")
+
+            when (journal.state(command.commandId)) {
+                JournalState.SUCCEEDED -> outcome(true, true, "ack_only")
+                JournalState.ACKNOWLEDGED -> outcome(true, false, "already_acknowledged")
+                JournalState.INDETERMINATE -> outcome(false, false, "indeterminate")
+                JournalState.EXECUTING -> {
+                    journal.transition(command.commandId, JournalState.EXECUTING, JournalState.INDETERMINATE)
+                    outcome(false, false, "indeterminate")
+                }
+                JournalState.RECEIVED -> executeReceived(command)
+                null -> outcome(false, false, "indeterminate")
+            }
+        } catch (_: CommandJournalStorageException) {
+            outcome(false, false, "storage_corrupt")
         }
     }
 
@@ -77,8 +81,11 @@ class CommandExecutor(
     private fun outcome(success: Boolean, shouldAck: Boolean, code: String) = ExecutionOutcome(success, shouldAck, code)
 
     private companion object {
+        val EXECUTION_LOCKS = Array(64) { Any() }
         val AVATAR_STATES = setOf("idle", "listening", "thinking", "speaking", "sleeping", "offline", "error")
         val AVATAR_EMOTIONS = setOf("neutral", "friendly", "surprised", "calm", "focused", "happy")
         val AVATAR_ACTIONS = setOf("idle", "idle_talk", "wake_and_wave", "listen", "confirm", "explain", "wave")
+
+        fun executionLock(commandId: String): Any = EXECUTION_LOCKS[(commandId.hashCode() and Int.MAX_VALUE) % EXECUTION_LOCKS.size]
     }
 }
