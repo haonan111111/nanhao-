@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">RK3588 Acceptance</string>
+    <string name="device_agent_channel_name">Device agent</string>
+    <string name="device_agent_notification_title">Device agent active</string>
+    <string name="device_agent_notification_text">Polling the configured acceptance backend</string>
+    <string name="device_agent_stop_action">Stop</string>
 </resources>
