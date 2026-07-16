@@ -4,20 +4,51 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
-import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import com.ai3dcompanion.acceptance.config.AcceptanceConfigStore
 import com.ai3dcompanion.acceptance.config.NotificationPermissionStatus
+import com.ai3dcompanion.acceptance.render.DisplayTestView
 
 class MainActivity : Activity() {
+    private lateinit var renderView: DisplayTestView
+    private var decorFitsSystemWindowsDisabled = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setDecorFitsSystemWindows(false)
+        decorFitsSystemWindowsDisabled = true
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        setContentView(View(this).apply { setBackgroundColor(Color.BLACK) })
+        renderView = DisplayTestView(this)
+        setContentView(
+            renderView,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        applyImmersiveMode()
         updateNotificationPermission()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        renderView.onResume()
+        applyImmersiveMode()
+    }
+
+    override fun onPause() {
+        renderView.onPause()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersiveMode()
     }
 
     override fun onRequestPermissionsResult(
@@ -45,6 +76,17 @@ class MainActivity : Activity() {
             return
         }
         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
+    }
+
+    fun displayTestView(): DisplayTestView = renderView
+
+    fun isDecorFitsSystemWindowsDisabled(): Boolean = decorFitsSystemWindowsDisabled
+
+    private fun applyImmersiveMode() {
+        window.insetsController?.run {
+            hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
     }
 
     private fun configStore(): AcceptanceConfigStore {
