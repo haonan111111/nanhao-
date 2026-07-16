@@ -28,3 +28,10 @@ Desktop.ini
 # Local development workspaces and agent progress
 .worktrees/
 .superpowers/
+
+# Android generated and machine-local files
+software-prototype/device-android/.gradle/
+software-prototype/device-android/local.properties
+software-prototype/device-android/**/build/
+software-prototype/device-android/.kotlin/
+*.hprof
