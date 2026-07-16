@@ -48,10 +48,32 @@ class SharedPreferencesCommandJournalTest {
 
     @Test
     fun parserRejectsExplicitNullForNonNullableOptionalEnvelopeFields() {
-        listOf("time", "ttl_ms", "attempt_count", "max_attempts", "last_delivered_at").forEach { field ->
+        listOf("time", "ttl_ms", "attempt_count", "max_attempts").forEach { field ->
             val command = JSONObject(avatarJson()).put(field, JSONObject.NULL).toString()
 
             assertParseFails(command, "invalid")
+        }
+    }
+
+    @Test
+    fun parserAcceptsBackendNullableMetadataAndRejectsInvalidNullableMetadata() {
+        val avatar = DeviceCommandJsonParser.parse(backendPendingAvatarJson())
+        assertEquals("command-1", avatar.commandId)
+
+        val audio = DeviceCommandJsonParser.parse(backendMockAudioJson())
+        assertEquals(null, (audio.payload as AudioTtsPayload).durationMs)
+
+        assertParseFails(
+            JSONObject(backendPendingAvatarJson()).put("last_delivered_at", 7).toString(),
+            "invalid",
+        )
+        listOf("not-a-duration", -1, 300_001).forEach { durationMs ->
+            assertParseFails(
+                JSONObject(backendMockAudioJson()).apply {
+                    getJSONObject("payload").put("duration_ms", durationMs)
+                }.toString(),
+                "invalid",
+            )
         }
     }
 
@@ -175,6 +197,18 @@ class SharedPreferencesCommandJournalTest {
     }
 
     private fun avatarJson(): String = """{"command_id":"command-1","request_id":"request-1","device_id":"device-1","expires_at":"2026-07-16T00:00:00+00:00","type":"avatar_state","payload":{"state":"speaking","emotion":"happy","action":"wave"}}"""
+
+    private fun backendPendingAvatarJson(): String = JSONObject(avatarJson()).apply {
+        put("time", "2026-07-16T00:00:00+00:00")
+        put("ttl_ms", 30_000)
+        put("attempt_count", 0)
+        put("max_attempts", 3)
+        put("last_delivered_at", JSONObject.NULL)
+    }.toString()
+
+    private fun backendMockAudioJson(): String = JSONObject(audioJson()).apply {
+        getJSONObject("payload").put("duration_ms", JSONObject.NULL)
+    }.toString()
 
     private fun audioJson(
         text: String = "hello",

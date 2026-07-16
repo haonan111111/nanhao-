@@ -85,7 +85,7 @@ object DeviceCommandJsonParser {
         optionalPositiveInteger(command, "ttl_ms", 1, 300_000)
         optionalPositiveInteger(command, "attempt_count", 0, Int.MAX_VALUE)
         optionalPositiveInteger(command, "max_attempts", 1, 10)
-        optionalString(command, "last_delivered_at")
+        optionalNullableString(command, "last_delivered_at")
     }
 
     private fun parseAvatarPayload(payload: JSONObject): AvatarStatePayload {
@@ -112,7 +112,7 @@ object DeviceCommandJsonParser {
         listOf("audio_url", "audio_base64", "mime_type").forEach { field ->
             if (payload.has(field) && !payload.isNull(field)) unsupported()
         }
-        val durationMs = optionalPositiveInteger(payload, "duration_ms", 0, 300_000)?.toLong()
+        val durationMs = optionalNullableInteger(payload, "duration_ms", 0, 300_000)?.toLong()
         return AudioTtsPayload(text, voice, mode, provider, durationMs)
     }
 
@@ -142,9 +142,23 @@ object DeviceCommandJsonParser {
         requiredString(json, field)
     }
 
+    private fun optionalNullableString(json: JSONObject, field: String) {
+        if (!json.has(field) || json.isNull(field)) return
+        requiredString(json, field)
+    }
+
     private fun optionalPositiveInteger(json: JSONObject, field: String, minimum: Int, maximum: Int): Int? {
         if (!json.has(field)) return null
         if (json.isNull(field)) invalid()
+        return requiredInteger(json, field, minimum, maximum)
+    }
+
+    private fun optionalNullableInteger(json: JSONObject, field: String, minimum: Int, maximum: Int): Int? {
+        if (!json.has(field) || json.isNull(field)) return null
+        return requiredInteger(json, field, minimum, maximum)
+    }
+
+    private fun requiredInteger(json: JSONObject, field: String, minimum: Int, maximum: Int): Int {
         val value = json.opt(field)
         if (value !is Int && value !is Long) invalid()
         val longValue = (value as Number).toLong()
