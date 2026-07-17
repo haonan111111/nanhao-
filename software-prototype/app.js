@@ -153,6 +153,7 @@ function renderDiagnostics() {
   const providers = diagnostics.providers || {};
   const deviceAdapter = diagnostics.device_adapter_readiness || {};
   const counts = diagnostics.counts || {};
+  const session = diagnostics.session || {};
   const adapterMissing = deviceAdapter.missing_config?.length
     ? ` missing_config=${deviceAdapter.missing_config.join(", ")}`
     : "";
@@ -164,6 +165,7 @@ function renderDiagnostics() {
     ["Queue", `${counts.pending_device_commands ?? 0} pending / ${counts.device_command_acks ?? 0} ack`],
     ["Events", `${counts.device_events ?? 0} device event(s)`],
     ["Memory", `${counts.summary_memory ?? 0} summary / full history ${diagnostics.state?.full_history_enabled ? "on" : "off"}`],
+    ["Session", `会话 ${session.persona ?? "-"} · 相位 ${session.session_phase ?? "-"} · idle ${session.idle_ms ?? 0}ms / sleep ${session.sleep_ms ?? 0}ms`],
   ]
     .map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`)
     .join("");
@@ -216,6 +218,9 @@ function renderPolicy() {
   const privacy = policy.privacy || {};
   const providers = policy.providers || {};
   const providerDisclosure = policy.provider_disclosure || {};
+  const personas = policy.personas || [];
+  const personaLabel = (p) =>
+    `${p.name}${p.default ? "(默认)" : p.adult_opt_in_required ? "(需成年同意)" : ""}`;
   els.policyBadge.textContent = policy.schema_version || "policy";
   els.policyList.innerHTML = [
     ["Full history", privacy.full_history_default_enabled ? "default on" : "default off / opt-in only"],
@@ -223,6 +228,7 @@ function renderPolicy() {
     ["Tools", `reminders ${capabilityStatus(policy, "reminders")} · weather ${capabilityStatus(policy, "weather")}`],
     ["Intimacy", capabilityStatus(policy, "romantic_companion")],
     ["Clinical boundary", `psychological_diagnosis ${capabilityStatus(policy, "psychological_diagnosis")} · medical_treatment ${capabilityStatus(policy, "medical_treatment")}`],
+    ["Personas", personas.map(personaLabel).join(" · ") || "无"],
   ]
     .map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`)
     .join("");
