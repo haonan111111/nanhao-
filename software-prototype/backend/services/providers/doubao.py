@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from ..persona import PersonaNotFoundError, PersonaRegistry
 from .base import ProviderContractError, normalize_reply, validate_reply_contract
 
 
@@ -80,12 +81,19 @@ class DoubaoProvider:
         summary_memory: list[str],
     ) -> dict[str, Any]:
         memory = "\n".join(f"- {item}" for item in summary_memory[:8]) or "- none"
+        try:
+            profile = PersonaRegistry.get(persona)
+        except PersonaNotFoundError as exc:
+            raise DoubaoProviderError(str(exc)) from exc
         system_prompt = (
             "You are the dialogue brain for a desktop AI companion device. "
             "Reply in Simplified Chinese. Return only valid JSON with keys: "
             "text, tts_text, display_text, intent, emotion, action. "
-            "Allowed emotions: neutral, friendly, surprised, calm, focused, happy. "
-            "Allowed actions: idle_talk, wake_and_wave, listen, confirm, explain. "
+            f"This session uses the persona '{profile.name}'. "
+            f"{profile.system_prompt_fragment} "
+            "Hard constraints (violations are rejected by the orchestration layer): "
+            f"allowed actions = {sorted(profile.allowed_actions)}; "
+            f"allowed emotions = {sorted(profile.allowed_emotions)}. "
             "Do not provide medical diagnosis or therapy claims."
         )
         user_prompt = (

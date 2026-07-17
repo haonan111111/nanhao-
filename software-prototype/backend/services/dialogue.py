@@ -3,10 +3,23 @@
 
 This module owns the response protocol. Replacing the mock rules with a real
 LLM provider should happen here, not in the HTTP server.
+
+Stage 4 additions:
+- persona resolution through ``services.persona.PersonaRegistry`` (unknown
+  personas raise ``PersonaNotFoundError`` before any provider call);
+- a post-provider whitelist check so a real provider's out-of-contract reply is
+  an explicit error instead of silent coercion;
+- a lazy ``SessionPhaseTracker`` that derives ``awake``/``idle``/``sleeping``
+  from ``state["lastInteractionAt"]`` (no background thread);
+- wake orchestration: an idle/sleeping session forces ``avatar_state="waking"``
+  and a lightweight greeting injected by this layer (homecoming keeps the
+  provider text/action untouched).
 """
 
 from __future__ import annotations
 
+import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from itertools import count
@@ -17,6 +30,7 @@ from services.device_commands import (
     validate_device_command,
     validate_execution_options,
 )
+from services.persona import DEFAULT_PERSONA, PersonaNotFoundError, PersonaProfile, PersonaRegistry
 from services.providers import get_llm_provider
 from services.providers.mock import MockLLMProvider
 from services.tts import get_tts_provider
@@ -25,6 +39,8 @@ from services.tts.mock import MockTTSProvider
 
 SCHEMA_VERSION = "session.message.v1"
 _REQUEST_COUNTER = count()
+
+HOME_RE = re.compile(r"回来|回家|宝宝")
 
 
 def utc_now() -> str:
@@ -37,6 +53,72 @@ def utc_after_ms(ttl_ms: int) -> str:
 
 def make_request_id(prefix: str = "msg") -> str:
     return f"{prefix}-{time.time_ns()}-{next(_REQUEST_COUNTER)}"
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    if value < 0:
+        return default
+    return value
+
+
+def _parse_iso_utc(value: str) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+class SessionPhaseTracker:
+    """Lazily derive the session phase from the last interaction timestamp.
+
+    There is no background thread. The phase is computed on demand (when a
+    message arrives or when ``/diagnostics`` is read) from
+    ``now - lastInteractionAt`` against the idle/sleep thresholds.
+    """
+
+    IDLE_MS_DEFAULT = 60000
+    SLEEP_MS_DEFAULT = 300000
+    PHASES = ("awake", "idle", "sleeping")
+
+    @staticmethod
+    def idle_ms() -> int:
+        return _env_int("AI_COMPANION_SESSION_IDLE_MS", SessionPhaseTracker.IDLE_MS_DEFAULT)
+
+    @staticmethod
+    def sleep_ms() -> int:
+        value = _env_int("AI_COMPANION_SESSION_SLEEP_MS", SessionPhaseTracker.SLEEP_MS_DEFAULT)
+        # The sleep threshold must be strictly greater than the idle threshold.
+        if value <= SessionPhaseTracker.idle_ms():
+            return SessionPhaseTracker.SLEEP_MS_DEFAULT
+        return value
+
+    @staticmethod
+    def derive_phase(last_interaction_at: str | None, now: datetime) -> str:
+        if not last_interaction_at:
+            return "awake"
+        last = _parse_iso_utc(last_interaction_at)
+        if last is None:
+            return "awake"
+        idle_ms = SessionPhaseTracker.idle_ms()
+        sleep_ms = SessionPhaseTracker.sleep_ms()
+        delta_ms = (now - last).total_seconds() * 1000.0
+        if delta_ms >= sleep_ms:
+            return "sleeping"
+        if delta_ms >= idle_ms:
+            return "idle"
+        return "awake"
 
 
 def maybe_capture_reminder(text: str) -> dict[str, str] | None:
@@ -75,12 +157,14 @@ def build_device_commands(
     reply: dict[str, Any],
     reminders: list[dict[str, Any]],
     audio: dict[str, Any],
+    *,
+    avatar_state: str = "speaking",
 ) -> list[dict[str, Any]]:
     commands: list[dict[str, Any]] = [
         {
             "type": "avatar_state",
             "payload": {
-                "state": "speaking",
+                "state": avatar_state,
                 "emotion": reply["emotion"],
                 "action": reply["action"],
             },
@@ -190,6 +274,27 @@ def build_session_response(
     }
 
 
+def _validate_reply_within_persona(reply: dict[str, Any], profile: PersonaProfile) -> None:
+    """Raise ``ValueError`` if the provider reply escapes the persona whitelist.
+
+    This makes a real provider's out-of-contract reply an explicit error instead
+    of silent coercion. For the mock provider this always passes because the
+    mock only emits whitelisted actions/emotions.
+    """
+    action = reply.get("action")
+    emotion = reply.get("emotion")
+    if not profile.is_allowed_action(action):
+        raise ValueError(
+            f"reply action {action!r} is not allowed by persona {profile.name!r}; "
+            f"allowed actions: {sorted(profile.allowed_actions)}"
+        )
+    if not profile.is_allowed_emotion(emotion):
+        raise ValueError(
+            f"reply emotion {emotion!r} is not allowed by persona {profile.name!r}; "
+            f"allowed emotions: {sorted(profile.allowed_emotions)}"
+        )
+
+
 def handle_session_message(
     state: dict[str, Any],
     *,
@@ -201,6 +306,12 @@ def handle_session_message(
     device_capabilities: list[str],
 ) -> dict[str, Any]:
     request_id = make_request_id()
+    # Resolve the persona up front. Unknown personas raise PersonaNotFoundError,
+    # which the HTTP server maps to HTTP 400 (no silent fallback to "friend").
+    profile = PersonaRegistry.get(persona)
+    now = datetime.now(timezone.utc)
+    phase = SessionPhaseTracker.derive_phase(state.get("lastInteractionAt"), now)
+
     provider = get_llm_provider()
     fallback_error: str | None = None
     try:
@@ -221,6 +332,11 @@ def handle_session_message(
             persona=persona,
             summary_memory=list(state.get("summaryMemory", [])),
         )
+
+    # Enforce the persona whitelist on the provider reply: a real provider
+    # returning an out-of-whitelist action/emotion is an explicit error.
+    _validate_reply_within_persona(reply, profile)
+
     tts_provider = get_tts_provider()
     tts_fallback_error: str | None = None
     try:
@@ -239,6 +355,7 @@ def handle_session_message(
             voice="default",
             emotion=reply["emotion"],
         )
+
     memory_ops: list[dict[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
 
@@ -293,7 +410,28 @@ def handle_session_message(
             }
         )
 
-    candidate_device_commands = build_device_commands(reply, state.get("reminders", []), audio)
+    # Session lifecycle: a message arriving while the session is idle/sleeping
+    # forces a wake. This layer (not the provider) injects the waking avatar
+    # state and a lightweight greeting. Homecoming keeps the provider text/action
+    # untouched; other intents keep their semantic action (listen/confirm) and
+    # only gain the waking state + greeting.
+    avatar_state = "speaking"
+    if phase in ("idle", "sleeping"):
+        avatar_state = "waking"
+        if not HOME_RE.search(text):
+            reply["text"] = profile.wake_greeting_normal + reply["text"]
+            reply["tts_text"] = profile.wake_greeting_normal + reply["tts_text"]
+            intent = reply.get("intent")
+            if intent == "emotional_support":
+                reply["action"] = "listen"
+            elif intent == "reminder":
+                reply["action"] = "confirm"
+            else:
+                reply["action"] = "wake_and_wave"
+
+    candidate_device_commands = build_device_commands(
+        reply, state.get("reminders", []), audio, avatar_state=avatar_state
+    )
     device_commands, skipped_device_commands = queue_device_commands(
         state,
         request_id,
@@ -301,6 +439,11 @@ def handle_session_message(
         device_id=device_id,
         capabilities=device_capabilities,
     )
+
+    # Persist session bookkeeping for lazy phase derivation on the next call
+    # and for /diagnostics disclosure.
+    state["lastInteractionAt"] = utc_now()
+    state["persona"] = persona
 
     return build_session_response(
         request_id=request_id,

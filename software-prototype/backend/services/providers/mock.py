@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..persona import PersonaRegistry
 from .base import normalize_reply
 
 
@@ -20,11 +21,15 @@ class MockLLMProvider:
         persona: str,
         summary_memory: list[str],
     ) -> dict[str, Any]:
+        profile = PersonaRegistry.get(persona)
         if re.search(r"回来|回家|宝宝", text):
             if persona == "intimate":
                 reply = f"{nickname}，怎么才回来呀。我刚刚还在等你。"
             else:
-                reply = f"{nickname}，你回来啦。今天辛苦了，要不要先坐一会儿？"
+                homecoming = profile.wake_greeting_homecoming or (
+                    f"{nickname}，你回来啦。今天辛苦了，要不要先坐一会儿？"
+                )
+                reply = homecoming
             return normalize_reply(
                 {
                     "intent": "homecoming",

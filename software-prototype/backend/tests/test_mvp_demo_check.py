@@ -231,6 +231,10 @@ class FakeMvpDemoClient:
     def get_events(self) -> dict[str, object]:
         return {"items": self.events}
 
+    def set_last_interaction_at(self, timestamp: str) -> dict[str, object]:
+        self.last_interaction_at = timestamp
+        return {"ok": True, "last_interaction_at": timestamp}
+
 
 class MvpDemoCheckTests(unittest.TestCase):
     def load_module(self):
@@ -307,6 +311,7 @@ class MvpDemoCheckTests(unittest.TestCase):
                 "companion_chat",
                 "reminder_creation",
                 "memory_privacy",
+                "idle_wake",
             ],
             scenario_names,
         )
@@ -315,8 +320,8 @@ class MvpDemoCheckTests(unittest.TestCase):
             {
                 "schema_version": "mvp.demo_evaluation.v1",
                 "status": "pass",
-                "total_scenarios": 5,
-                "passed_scenarios": 5,
+                "total_scenarios": 6,
+                "passed_scenarios": 6,
                 "failed_scenarios": 0,
                 "pass_rate": 1.0,
                 "failures": [],
@@ -529,6 +534,7 @@ class MvpDemoCheckTests(unittest.TestCase):
                     "companion_chat",
                     "reminder_creation",
                     "memory_privacy",
+                    "idle_wake",
                 ],
                 [scenario["name"] for scenario in saved["scenarios"]],
             )
@@ -549,8 +555,8 @@ class MvpDemoCheckTests(unittest.TestCase):
         self.assertFalse(readiness["ok"])
         self.assertIn("blocking", readiness["error"])
         self.assertEqual("blocked", result["evaluation"]["status"])
-        self.assertEqual(5, result["evaluation"]["total_scenarios"])
-        self.assertEqual(4, result["evaluation"]["passed_scenarios"])
+        self.assertEqual(6, result["evaluation"]["total_scenarios"])
+        self.assertEqual(5, result["evaluation"]["passed_scenarios"])
         self.assertEqual(1, result["evaluation"]["failed_scenarios"])
         self.assertEqual("readiness_visibility", result["evaluation"]["failures"][0]["name"])
         self.assertIn("blocking", result["evaluation"]["failures"][0]["error"])

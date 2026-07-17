@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
@@ -69,6 +69,9 @@ class MvpDemoClient(Protocol):
     def post_voice_message(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Create a voice-message session."""
 
+    def set_last_interaction_at(self, timestamp: str) -> dict[str, Any]:
+        """Backdate the session's last interaction timestamp (idle/wake demo aid)."""
+
     def get_pending(self, *, device_id: str, limit: int) -> dict[str, Any]:
         """Return pending commands."""
 
@@ -103,6 +106,13 @@ class HttpMvpDemoClient(HttpSmokeClient):
 
     def get_reminders(self) -> dict[str, Any]:
         return self._request("/reminders")
+
+    def set_last_interaction_at(self, timestamp: str) -> dict[str, Any]:
+        return self._request(
+            "/session/debug",
+            method="POST",
+            payload={"last_interaction_at": timestamp},
+        )
 
     def get_memory_full_history(self) -> dict[str, Any]:
         return self._request("/memory/full-history")
@@ -369,6 +379,64 @@ def scenario_memory_privacy(client: MvpDemoClient) -> dict[str, Any]:
     }
 
 
+def scenario_idle_wake(
+    client: MvpDemoClient,
+    *,
+    adapter: DeviceAdapter,
+    device_id: str,
+    limit: int,
+) -> dict[str, Any]:
+    client.delete_commands()
+    # Backdate the last interaction beyond the idle threshold so the next
+    # message is treated as a wake (idle/sleeping -> waking).
+    idle_iso = (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat()
+    client.set_last_interaction_at(idle_iso)
+
+    voice = client.post_voice_message(
+        {
+            "text": "宝宝我回来了",
+            "language": "zh-CN",
+            "audio_format": "mock",
+            "nickname": "主人",
+            "persona": "friend",
+            "fullMemory": False,
+        }
+    )
+    session = _session_payload(voice)
+    reply = session.get("reply", {})
+    expect(isinstance(reply, dict), "session reply is missing")
+    expect(bool(reply.get("display_text")), "reply display_text is required for demo")
+
+    command_types = _command_types(session)
+    expect("avatar_state" in command_types, "avatar_state command missing")
+    expect("audio_tts" in command_types, "audio_tts command missing")
+
+    avatar_command = next(
+        (
+            command
+            for command in session.get("device_commands", [])
+            if isinstance(command, dict) and command.get("type") == "avatar_state"
+        ),
+        None,
+    )
+    expect(avatar_command is not None, "avatar_state command missing in device_commands")
+    payload = avatar_command.get("payload", {})
+    state_value = payload.get("state")
+    action_value = payload.get("action")
+    # I7: a waking first message yields an avatar state of waking/speaking and
+    # an action within {wake_and_wave, listen}.
+    expect(state_value in ("waking", "speaking"), f"unexpected avatar_state: {state_value}")
+    expect(action_value in ("wake_and_wave", "listen"), f"unexpected action: {action_value}")
+
+    execution = _execute_pending(client, adapter=adapter, device_id=device_id, limit=limit)
+    return {
+        "intent": reply.get("intent"),
+        "action": action_value,
+        "avatar_state": state_value,
+        **execution,
+    }
+
+
 def _run_named(name: str, callback: Any) -> dict[str, Any]:
     try:
         details = callback()
@@ -478,6 +546,10 @@ def run_demo(
             lambda: scenario_reminder_creation(client, adapter=adapter, device_id=device_id, limit=limit),
         ),
         _run_named("memory_privacy", lambda: scenario_memory_privacy(client)),
+        _run_named(
+            "idle_wake",
+            lambda: scenario_idle_wake(client, adapter=adapter, device_id=device_id, limit=limit),
+        ),
     ]
     evaluation = build_evaluation(scenarios)
     return {

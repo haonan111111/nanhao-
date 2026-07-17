@@ -169,6 +169,94 @@ Rules:
 - Do not use blocked capabilities in prompts, UI flows, or hardware behavior.
 - Real provider claims require non-mock provider configuration and disclosure.
 
+## Persona & Session Phase (Stage 4)
+
+Stage 4 introduces bounded personas and a lazily derived session phase. No
+background thread exists; the phase is computed on demand from
+`state.lastInteractionAt`.
+
+### Personas
+
+Personas are resolved through a registry. The MVP ships with two:
+
+- `friend` — default MVP demo persona (warm, restrained desktop companion).
+- `intimate` — gated behind `adult_opt_in_required`; not in the MVP demo default.
+
+Unknown persona values are **never** silently downgraded to `friend`. A session
+request with an unregistered persona returns:
+
+```json
+{ "error": "unknown_persona", "message": "unknown persona: '...'" }
+```
+
+with HTTP status `400`. This applies to both `POST /session/message` and
+`POST /session/voice-message`.
+
+### Session phase
+
+`sessionPhase ∈ {awake, idle, sleeping}` is derived (not stored) from
+`now - lastInteractionAt`:
+
+- `now - last >= AI_COMPANION_SESSION_SLEEP_MS` (default `300000`) → `sleeping`
+- `now - last >= AI_COMPANION_SESSION_IDLE_MS` (default `60000`) → `idle`
+- otherwise → `awake`
+
+`AI_COMPANION_SESSION_IDLE_MS` and `AI_COMPANION_SESSION_SLEEP_MS` are
+configurable; `sleep` must be strictly greater than `idle`.
+
+### avatar_state `waking`
+
+`waking` is added to the `avatar_state.state` allowlist
+(`idle`, `listening`, `thinking`, `speaking`, `sleeping`, `offline`, `error`,
+`waking`). It is the transient in-message expression of a wake: when a new
+message arrives while the session is `idle`/`sleeping`, the orchestration layer
+sets `avatar_state.state = "waking"` and (for non-homecoming messages) prepends
+a lightweight greeting, then the device transitions to `speaking`.
+
+Homecoming (text matching `回来|回家|宝宝`) keeps the provider's text and
+`wake_and_wave` action untouched; no extra greeting is prepended. Other intents
+keep their semantic action (`listen` for `emotional_support`, `confirm` for
+`reminder`) and only gain `waking` + the greeting.
+
+### `/policy` `personas`
+
+`GET /policy` now includes a `personas` array. Each entry discloses `name`,
+`label`, `default`, `adult_opt_in_required`, `description`, `boundaries`,
+`allowed_actions`, `allowed_emotions`, `safety_notes`, and the wake greetings.
+
+### `/diagnostics` `session`
+
+`GET /diagnostics` now includes a top-level `session` block:
+
+```json
+{
+  "persona": "friend",
+  "session_phase": "awake",
+  "last_interaction_at": "2026-07-17T21:03:42+00:00",
+  "idle_ms": 60000,
+  "sleep_ms": 300000
+}
+```
+
+The previous `state` block is unchanged.
+
+### `POST /session/debug` (dev/demo aid)
+
+A minimal debug endpoint used by the demo harness to backdate
+`lastInteractionAt` and exercise the idle/wake lifecycle without waiting:
+
+```json
+POST /session/debug
+{ "last_interaction_at": "2026-07-17T20:00:00+00:00" }
+```
+
+```json
+{ "ok": true, "last_interaction_at": "2026-07-17T20:00:00+00:00" }
+```
+
+This endpoint is a development/demo convenience only and is never used in
+product-critical paths.
+
 ## GET /providers/status
 
 Provider readiness snapshot for AI integration. It reports selected providers,
@@ -526,7 +614,7 @@ Unknown payload fields are rejected. Required string fields must be non-empty.
 
 Rules:
 
-- Allowed `state`: `idle`, `listening`, `thinking`, `speaking`, `sleeping`, `offline`, `error`.
+- Allowed `state`: `idle`, `listening`, `thinking`, `speaking`, `sleeping`, `offline`, `error`, `waking`.
 - Allowed `emotion`: `neutral`, `friendly`, `surprised`, `calm`, `focused`, `happy`.
 - Allowed `action`: `idle`, `idle_talk`, `wake_and_wave`, `listen`, `confirm`, `explain`, `wave`.
 - `asset` is optional and must be a string when present.

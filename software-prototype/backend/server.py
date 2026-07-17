@@ -26,7 +26,14 @@ from services.device_commands import (
     validate_device_command,
     validate_execution_options,
 )
-from services.dialogue import handle_session_message, make_request_id, utc_after_ms, utc_now
+from services.dialogue import (
+    SessionPhaseTracker,
+    handle_session_message,
+    make_request_id,
+    utc_after_ms,
+    utc_now,
+)
+from services.persona import DEFAULT_PERSONA, PersonaNotFoundError, PersonaRegistry
 from services.provider_status import build_provider_status
 
 
@@ -44,6 +51,7 @@ ENDPOINTS = [
     "/asr/transcribe",
     "/session/message",
     "/session/voice-message",
+    "/session/debug",
     "/memory/summary",
     "/memory/full-history",
     "/reminders",
@@ -540,6 +548,7 @@ def provider_runtime_error_payload(
 def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
     status = build_provider_status()
     device_adapter_status = build_device_adapter_status()
+    now = datetime.now(timezone.utc)
     return {
         "schema_version": "diagnostics.v1",
         "service": "software-prototype",
@@ -568,6 +577,13 @@ def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
         "state": {
             "full_history_enabled": bool(state.get("fullHistoryEnabled", False)),
             "data_file_exists": STATE_FILE.exists(),
+        },
+        "session": {
+            "persona": state.get("persona") or DEFAULT_PERSONA,
+            "session_phase": SessionPhaseTracker.derive_phase(state.get("lastInteractionAt"), now),
+            "last_interaction_at": state.get("lastInteractionAt"),
+            "idle_ms": SessionPhaseTracker.idle_ms(),
+            "sleep_ms": SessionPhaseTracker.sleep_ms(),
         },
         "endpoints": ENDPOINTS,
     }
@@ -631,6 +647,7 @@ def build_policy(state: dict[str, Any]) -> dict[str, Any]:
             "mock_disclosure_required": status["mock_disclosure_required"],
             "can_claim_real_ai": status["can_claim_real_ai"],
         },
+        "personas": PersonaRegistry.all_summaries(),
         "endpoints": ENDPOINTS,
     }
 
@@ -754,6 +771,13 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
             except DeviceCapabilityValidationError as exc:
                 json_response(self, device_capabilities_error(exc), status=400)
                 return
+            except PersonaNotFoundError as exc:
+                json_response(
+                    self,
+                    {"error": "unknown_persona", "message": str(exc)},
+                    status=400,
+                )
+                return
             except Exception as exc:
                 json_response(self, provider_runtime_error_payload("llm", provider_status, exc), status=503)
                 return
@@ -767,10 +791,31 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
             if unavailable:
                 json_response(self, unavailable, status=503)
                 return
-            status, response = handle_voice_message(state, body)
+            try:
+                status, response = handle_voice_message(state, body)
+            except PersonaNotFoundError as exc:
+                json_response(
+                    self,
+                    {"error": "unknown_persona", "message": str(exc)},
+                    status=400,
+                )
+                return
             if status == 200:
                 save_state(state)
             json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/session/debug":
+            # Dev/demo aid: backdate the session's last interaction timestamp so
+            # the idle/wake lifecycle can be exercised without waiting. Never
+            # used in product-critical paths.
+            value = body.get("last_interaction_at")
+            if not isinstance(value, str) or not value.strip():
+                json_response(self, {"error": "last_interaction_at is required"}, status=400)
+                return
+            state["lastInteractionAt"] = value.strip()
+            save_state(state)
+            json_response(self, {"ok": True, "last_interaction_at": state["lastInteractionAt"]})
             return
 
         if parsed.path == "/asr/transcribe":
