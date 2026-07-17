@@ -1,0 +1,105 @@
+classDiagram
+    class LoopState {
+        <<Enum>>
+        IDLE
+        POLLING
+        RECONNECTING
+        STOPPED
+    }
+
+    class LoopConfig {
+        +int poll_interval_ms
+        +int? max_cycles
+        +int? duration_ms
+        +str device_id
+        +str? adapter_name
+        +int limit
+        +str base_url
+    }
+
+    class BackoffController {
+        +int base_ms
+        +int max_ms
+        +int factor
+        +int max_attempts
+        +int attempts
+        +current_delay_ms() int
+        +register_attempt() void
+        +has_exceeded() bool
+        +reset() void
+    }
+
+    class LoopReport {
+        +str state
+        +int cycles
+        +int commands_executed
+        +int commands_failed
+        +int reconnects
+        +str stopped_reason
+        +int events_emitted
+    }
+
+    class DeviceControlLoop {
+        -DeviceCommandClient client
+        -DeviceAdapter adapter
+        -LoopConfig config
+        -BackoffController backoff
+        -LoopState state
+        -int cycle_count
+        -int consecutive_failures
+        -bool stopped
+        -str stopped_reason
+        +run() LoopReport
+        -_poll_once() dict
+        -_reconnect() void
+        -_emit_state_changed(state, detail) void
+        -_on_connection_error(exc) void
+        -_on_cycle_error(exc) void
+        +stop() void
+        -_snapshot() dict
+    }
+
+    class DeviceCommandClient {
+        <<Protocol>>
+        +get_pending(device_id, limit) dict
+        +post_event(event_type, detail) dict
+        +ack_commands(command_ids, device_id) dict
+    }
+
+    class DeviceAdapter {
+        <<Protocol>>
+        +str name
+        +capabilities() list~str~
+        +execute(command) DeviceExecutionResult
+    }
+
+    class HttpDeviceCommandClient {
+        +str base_url
+        +get_pending(device_id, limit) dict
+        +post_event(event_type, detail) dict
+        +ack_commands(command_ids, device_id) dict
+    }
+
+    class DeviceExecutionResult {
+        +str command_id
+        +bool success
+        +bool should_ack
+        +str event_type
+        +str detail
+    }
+
+    class get_device_adapter {
+        <<function>>
+        +__call__(name) DeviceAdapter
+    }
+
+    DeviceControlLoop --> DeviceCommandClient : uses (injected)
+    DeviceControlLoop --> DeviceAdapter : uses (injected)
+    DeviceControlLoop *-- BackoffController : owns
+    DeviceControlLoop ..> LoopConfig : configured by
+    DeviceControlLoop ..> LoopReport : returns
+    DeviceControlLoop ..> run_once : calls each cycle
+    DeviceControlLoop ..> get_device_adapter : resolves adapter
+    HttpDeviceCommandClient ..|> DeviceCommandClient : implements
+    DeviceControlLoop ..> DeviceExecutionResult : consumes
+    note for DeviceControlLoop "复用 run_once / get_device_adapter\n零改动 server.py 与 mock_device_runner.py"

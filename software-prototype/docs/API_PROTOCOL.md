@@ -742,6 +742,122 @@ commands remain pending after acknowledgement, or device events are missing.
 Both smoke tools accept `--adapter mock` or `--adapter http`; when omitted, they read
 `AI_COMPANION_DEVICE_ADAPTER`.
 
+## Mobile-Device Control Loop Protocol (loop.state_changed)
+
+Stage 3 adds a sustained control-loop runner
+(`backend/tools/device_control_loop.py`). It repeatedly drives the existing
+one-shot `run_once` engine in a `while not stopped` loop. It is a one-shot demo
+CLI process (not a `server.py` background thread). The loop reports its
+connection state to `POST /device/events` as `loop.state_changed` and never
+silently downgrades a failure or fakes a live connection.
+
+### Run model
+
+- One device at a time in P0: `device_id` defaults to `prototype-device`.
+- The loop stops on run-window expiry (`--max-cycles` / `--duration-ms`) or a
+  `SIGINT` (graceful shutdown: a final `loop.state_changed(STOPPED)` is always
+  emitted).
+
+### Polling cadence
+
+- `poll_interval_ms` (env `AI_COMPANION_DEVICE_POLL_INTERVAL_MS`, default `2000`,
+  allowed `200`–`60000`) is the sleep between successful poll cycles.
+- Each cycle calls `GET /device/commands/pending?device_id=<id>&limit=<n>`,
+  executes every returned command through the selected `DeviceAdapter`, then
+  sleeps.
+- Polling is per `device_id`; multi-device polling is a P1 extension.
+
+### Ack semantics
+
+The loop reuses `run_once`, so acknowledgement follows the existing rule exactly:
+
+- A device acknowledges a command only after its local `DeviceAdapter.execute`
+  returns `should_ack=true` (i.e. execution succeeded locally).
+- Commands whose result has `should_ack=false` (failed) are **not** acked; they
+  are reported via the adapter's own `command_failed` event and the loop
+  continues.
+- The loop never bypasses command validation, TTL, retry, `device_id`, or ack
+  rules.
+
+### Reconnect & backoff
+
+When `get_pending` / `post_event` / `ack` raises a connection error
+(`urllib.error.URLError`, `OSError`, or `TimeoutError`), the loop enters
+`RECONNECTING` and:
+
+- computes the next wait as `delay_ms = min(base_ms * factor ** attempts, max_ms)`
+  with `factor = 2`;
+- sleeps `delay_ms`;
+- probes with a fresh `get_pending`;
+- on success: resets the attempt counter, returns to `POLLING`, and emits a
+  recovery `loop.state_changed`;
+- on failure: increments `attempts`, emits `loop.state_changed(RECONNECTING,
+  backoff_ms=...)`, and retries;
+- once `attempts >= max_attempts` (env `AI_COMPANION_DEVICE_RECONNECT_MAX_ATTEMPTS`,
+  default `10`) the loop enters `STOPPED` and reports it.
+
+Backoff defaults (env overridable): `AI_COMPANION_DEVICE_RECONNECT_BASE_MS = 1000`,
+`AI_COMPANION_DEVICE_RECONNECT_MAX_MS = 30000`. During backoff the loop never
+reports success and never claims a live connection.
+
+### Failure reporting
+
+State transitions are reported as `loop.state_changed` (every transition:
+`IDLE -> POLLING`, `POLLING -> RECONNECTING`, `RECONNECTING -> POLLING`,
+`-> STOPPED`). Schema:
+
+```json
+POST /device/events
+{
+  "type": "loop.state_changed",
+  "device_id": "prototype-device",
+  "detail": "{\"state\":\"POLLING|RECONNECTING|STOPPED|IDLE\",\"adapter\":\"mock_device|http_device\",\"is_mock\":true,\"device_id\":\"prototype-device\",\"detail\":\"human-readable reason\",\"attempt\":0,\"backoff_ms\":null,\"cycle_count\":1}"
+}
+```
+
+Field rules:
+
+- `state`: current loop state.
+- `adapter`: resolved adapter name (`mock_device` / `http_device`); mirrors the
+  adapter identity used in command events.
+- `is_mock`: authoritative mock/real disclosure taken from
+  `build_device_adapter_status()["adapter"]["is_mock"]`; never inferred by the
+  loop.
+- `detail`: human-readable transition reason.
+- `attempt`: consecutive reconnect attempts (0 when not reconnecting).
+- `backoff_ms`: next reconnect wait in ms; `null` when not in backoff.
+- `cycle_count`: number of poll iterations performed so far (including failed
+  attempts).
+
+In-cycle non-connection faults (e.g. an adapter `execute` raising) are reported
+as `loop.cycle_failed` and the loop continues to the next cycle without crashing:
+
+```json
+POST /device/events
+{
+  "type": "loop.cycle_failed",
+  "detail": "{\"error_type\":\"RuntimeError\",\"error\":\"...\",\"device_id\":\"prototype-device\",\"cycle_count\":3}"
+}
+```
+
+The `loop.state_changed` `detail` is always a JSON string; `loop.cycle_failed`
+`detail` is also a JSON string.
+
+### States
+
+`IDLE` (initial) -> `POLLING` (running) -> `RECONNECTING` (backend unreachable,
+backing off) -> `STOPPED` (window expired, SIGINT, or max reconnect attempts).
+Every arrow emits `loop.state_changed`.
+
+### Hard rules
+
+- Never silently downgrade: connection loss is explicitly reported as
+  `RECONNECTING` / `STOPPED`.
+- Mock/real is always disclosed via `is_mock`.
+- The adapter boundary is never bypassed: only `get_device_adapter()` +
+  `run_once()` are used.
+- The loop never crashes on a single command failure or adapter exception.
+
 ## Compatibility Rule
 
 Frontend code must read `reply`, `memory_ops`, `tool_calls`, `device_commands`,

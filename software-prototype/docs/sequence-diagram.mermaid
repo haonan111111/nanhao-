@@ -1,0 +1,80 @@
+%% 图① 正常持续轮询周期
+sequenceDiagram
+    participant Main as CLI main()
+    participant Loop as DeviceControlLoop
+    participant Client as HttpDeviceCommandClient
+    participant Adapter as DeviceAdapter
+    participant Evt as POST /device/events
+
+    Main->>Loop: run()
+    Loop->>Loop: state = IDLE -> _emit_state_changed(POLLING)
+    Loop->>Evt: loop.state_changed(POLLING)
+    loop 每个运行窗口内的轮次
+        Loop->>Client: get_pending(device_id, limit)
+        Client-->>Loop: pending items (dict)
+        loop 逐条命令
+            Loop->>Adapter: execute(command)
+            Adapter-->>Loop: DeviceExecutionResult
+            Loop->>Evt: POST <adapter>.command_executed/failed (post_event)
+        end
+        Loop->>Client: ack_commands(acked_ids) 仅 should_ack 的命令
+        Loop->>Loop: cycle_count++ ; consecutive_failures=0
+        Loop->>Loop: sleep(poll_interval_ms)
+        Note over Loop: 检查 max_cycles / duration_ms / SIGINT
+    end
+    Loop->>Evt: loop.state_changed(STOPPED, stopped_reason)
+    Loop-->>Main: LoopReport
+
+%% 图② 后端不可达 -> RECONNECTING -> 退避 -> 恢复（或 STOPPED）
+sequenceDiagram
+    participant Loop as DeviceControlLoop
+    participant Backoff as BackoffController
+    participant Client as HttpDeviceCommandClient
+    participant Evt as POST /device/events
+
+    Loop->>Client: get_pending(device_id, limit)
+    Client--xLoop: URLError / TimeoutError (连接错误)
+    Loop->>Loop: _on_connection_error -> state RECONNECTING
+    Loop->>Evt: loop.state_changed(RECONNECTING, detail=backend unreachable)
+    loop 退避重连，直到恢复或达上限
+        Loop->>Backoff: current_delay_ms() = min(base*2^attempts, max)
+        Loop->>Loop: sleep(backoff_ms)
+        Loop->>Client: get_pending(...)  [重连探针]
+        alt 仍失败
+            Client--xLoop: URLError
+            Loop->>Backoff: register_attempt()
+            Loop->>Evt: loop.state_changed(RECONNECTING, detail=attempt failed, backoff_ms)
+        else 探针成功（恢复）
+            Client-->>Loop: items
+            Loop->>Backoff: reset()
+            Loop->>Loop: state -> POLLING
+            Loop->>Evt: loop.state_changed(POLLING, detail=recovered)
+            Loop->>Loop: 恢复正常轮询 (回到图1)
+        end
+    end
+    Note over Loop,Backoff: 若 Backoff.has_exceeded() -> loop.state_changed(STOPPED, detail=max reconnect attempts)
+
+%% 图③ 命令失败注入 -> 记录事件 -> 继续（不崩溃）
+sequenceDiagram
+    participant Loop as DeviceControlLoop
+    participant Client as (Fake)DeviceCommandClient
+    participant Adapter as DeviceAdapter / RaisingAdapter
+    participant Evt as POST /device/events
+
+    Loop->>Client: get_pending -> [cmd-A(失败), cmd-B(成功)]
+    Loop->>Adapter: execute(cmd-A)
+    Adapter-->>Loop: DeviceExecutionResult(success=False, should_ack=False)
+    Loop->>Evt: POST <adapter>.command_failed (post_event, 不 ack)
+    Loop->>Loop: commands_failed++ ; 不进入 ack 列表
+    Loop->>Adapter: execute(cmd-B)
+    Adapter-->>Loop: DeviceExecutionResult(success=True, should_ack=True)
+    Loop->>Evt: POST <adapter>.command_executed
+    Loop->>Client: ack_commands([cmd-B])
+    Loop->>Loop: 本轮结束，继续下一轮（环不退出）
+
+    Note over Loop,Adapter: 变体——适配器 execute 抛异常
+    Loop->>Adapter: execute(cmd)
+    Adapter--xLoop: RuntimeError (适配器异常)
+    Loop->>Loop: _on_cycle_error -> 捕获 Exception
+    Loop->>Evt: loop.cycle_failed (detail=异常类型与信息)
+    Loop->>Loop: 继续下一轮（不崩溃，不进入 RECONNECTING）
