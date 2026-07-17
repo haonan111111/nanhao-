@@ -20,6 +20,7 @@ import sys
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest import mock
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -295,6 +296,127 @@ class ControlLoopTests(unittest.TestCase):
         self.assertTrue(is_connection_error(TimeoutError()))
         self.assertTrue(is_connection_error(OSError("x")))
         self.assertFalse(is_connection_error(RuntimeError("x")))
+
+    # -- Stage 3 supplementary boundary cases ------------------------------- #
+    def test_max_cycles_zero_runs_no_cycles_and_stops(self) -> None:
+        # A run window of 0 cycles must stop immediately without polling.
+        client = FakeDeviceClient([make_command("c1")])
+        adapter = RecordingAdapter()
+        config = LoopConfig(poll_interval_ms=1, max_cycles=0, limit=20)
+        loop = DeviceControlLoop(client, adapter, config=config, sleep=no_sleep)
+        report = loop.run()
+
+        self.assertEqual(0, report.cycles)
+        self.assertEqual("max_cycles", report.stopped_reason)
+        self.assertEqual(LoopState.STOPPED, loop.state)
+        # Nothing was ever executed or acknowledged.
+        self.assertEqual([], adapter.executed_commands)
+        self.assertEqual([], client.ack_requests)
+        states = [ev["state"] for ev in state_changed_events(client)]
+        self.assertEqual(["POLLING", "STOPPED"], states)
+
+    def test_duration_ms_zero_stops_immediately(self) -> None:
+        # A zero-duration window must stop before any poll cycle executes.
+        client = FakeDeviceClient([make_command("c1")])
+        adapter = RecordingAdapter()
+        config = LoopConfig(poll_interval_ms=1, duration_ms=0, limit=20)
+        loop = DeviceControlLoop(client, adapter, config=config, sleep=no_sleep)
+        report = loop.run()
+
+        self.assertEqual(0, report.cycles)
+        self.assertEqual("duration_ms", report.stopped_reason)
+        self.assertEqual(LoopState.STOPPED, loop.state)
+        self.assertEqual([], adapter.executed_commands)
+        states = [ev["state"] for ev in state_changed_events(client)]
+        self.assertEqual(["POLLING", "STOPPED"], states)
+
+    def test_poll_interval_is_honored_between_cycles(self) -> None:
+        # The configured poll_interval_ms must drive the inter-cycle sleep.
+        client = FakeDeviceClient([make_command("c1"), make_command("c2")])
+        adapter = RecordingAdapter()
+        config = LoopConfig(poll_interval_ms=5000, max_cycles=2, limit=20)
+        slept: list[float] = []
+
+        def spy_sleep(seconds: float) -> None:
+            slept.append(seconds)
+
+        loop = DeviceControlLoop(client, adapter, config=config, sleep=spy_sleep)
+        loop.run()
+        # Exactly one sleep between the two cycles (5000ms -> 5.0s).
+        self.assertEqual([5.0], slept)
+
+    def test_is_mock_reflects_adapter_status_authoritatively(self) -> None:
+        # is_mock must be taken from build_device_adapter_status (selected=http
+        # -> is_mock=False), never inferred or faked by the loop. We patch the
+        # status source the loop actually calls so the test stays independent of
+        # the host environment's os.environ.
+        fake_status = {
+            "schema_version": "device_adapter.status.v1",
+            "adapter": {
+                "selected": "http",
+                "status": "not_ready",
+                "is_mock": False,
+                "required_config": ["AI_COMPANION_DEVICE_HTTP_BASE_URL"],
+                "missing_config": ["AI_COMPANION_DEVICE_HTTP_BASE_URL"],
+                "supported_adapters": ["http", "mock"],
+                "message": "Real device adapter is selected but required configuration is missing.",
+            },
+            "blocking": [],
+        }
+        with mock.patch(
+            "tools.device_control_loop.build_device_adapter_status",
+            return_value=fake_status,
+        ):
+            client = FakeDeviceClient([make_command("c1")])
+            adapter = RecordingAdapter()
+            config = LoopConfig(poll_interval_ms=1, max_cycles=1, limit=20)
+            loop = DeviceControlLoop(client, adapter, config=config, sleep=no_sleep)
+            self.assertFalse(loop.is_mock)
+            loop.run()
+
+        events = state_changed_events(client)
+        self.assertTrue(events)
+        for ev in events:
+            self.assertFalse(ev["is_mock"])
+
+    def test_sigint_graceful_shutdown_emits_final_stopped(self) -> None:
+        # Simulate the SIGINT handler: request stop with emit=False, then the
+        # main loop must exit and write the final loop.state_changed(STOPPED).
+        client = FakeDeviceClient([make_command("c1")])
+        adapter = RecordingAdapter()
+        config = LoopConfig(poll_interval_ms=1, limit=20)
+        captured: dict[str, DeviceControlLoop] = {}
+
+        def interrupting_sleep(_seconds: float) -> None:
+            captured["loop"].stop("sigint", emit=False)
+
+        loop = DeviceControlLoop(client, adapter, config=config, sleep=interrupting_sleep)
+        captured["loop"] = loop
+        report = loop.run()
+
+        self.assertEqual(LoopState.STOPPED, loop.state)
+        self.assertEqual("sigint", report.stopped_reason)
+        events = state_changed_events(client)
+        states = [ev["state"] for ev in events]
+        self.assertEqual("STOPPED", states[-1])
+        # The final STOPPED event was emitted (not silently dropped) with the
+        # sigint reason, and no POLLING was faked after the stop.
+        self.assertEqual("sigint", events[-1]["detail"])
+        self.assertGreaterEqual(report.events_emitted, 2)
+
+    def test_backoff_caps_at_max_without_overflow(self) -> None:
+        # After hitting the ceiling, the delay stays exactly max_ms no matter
+        # how many attempts accrue (no integer overflow, no growth).
+        bc = BackoffController(base_ms=1000, max_ms=30000, factor=2, max_attempts=10)
+        for _ in range(50):
+            bc.register_attempt()
+        self.assertGreaterEqual(bc.attempts, 50)
+        self.assertEqual(30000, bc.current_delay_ms())
+        # The capped value is stable across further attempts.
+        for _ in range(50):
+            bc.register_attempt()
+        self.assertEqual(30000, bc.current_delay_ms())
+        self.assertTrue(bc.has_exceeded())
 
 
 if __name__ == "__main__":
