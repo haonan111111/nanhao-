@@ -1,80 +1,75 @@
-%% 图① 正常持续轮询周期
+%% ① 普通消息 → wake（idle → awake）
 sequenceDiagram
-    participant Main as CLI main()
-    participant Loop as DeviceControlLoop
-    participant Client as HttpDeviceCommandClient
-    participant Adapter as DeviceAdapter
-    participant Evt as POST /device/events
+    participant U as 用户/前端
+    participant S as server.py (/session/message)
+    participant D as dialogue.handle_session_message
+    participant R as PersonaRegistry
+    participant P as LLM Provider (mock/doubao)
+    participant T as SessionPhaseTracker
+    participant C as device_commands
 
-    Main->>Loop: run()
-    Loop->>Loop: state = IDLE -> _emit_state_changed(POLLING)
-    Loop->>Evt: loop.state_changed(POLLING)
-    loop 每个运行窗口内的轮次
-        Loop->>Client: get_pending(device_id, limit)
-        Client-->>Loop: pending items (dict)
-        loop 逐条命令
-            Loop->>Adapter: execute(command)
-            Adapter-->>Loop: DeviceExecutionResult
-            Loop->>Evt: POST <adapter>.command_executed/failed (post_event)
-        end
-        Loop->>Client: ack_commands(acked_ids) 仅 should_ack 的命令
-        Loop->>Loop: cycle_count++ ; consecutive_failures=0
-        Loop->>Loop: sleep(poll_interval_ms)
-        Note over Loop: 检查 max_cycles / duration_ms / SIGINT
+    U->>S: POST {text, persona="friend", ...}
+    S->>D: handle_session_message(state, ...)
+    D->>R: get("friend")
+    R-->>D: PersonaProfile(friend)
+    D->>T: derive_phase(state.lastInteractionAt)
+    T-->>D: "idle"  (now - last >= IDLE_MS)
+    D->>P: generate(text, persona, summary_memory)
+    P-->>D: reply{intent,emotion,action,text,...}
+    D->>D: _validate_reply_within_persona(reply, profile)
+    Note over D: action/emotion 在白名单内 → 通过；否则显式报错
+    D->>D: _wake_greeting(profile, "idle", text)
+    D-->>D: "我在，刚才走神了一会儿。"（非 homecoming）
+    D->>D: reply.text = greeting + reply.text; avatar_state="waking"
+    D->>C: build_device_commands(reply, reminders, audio, avatar_state="waking")
+    C-->>D: avatar_state{state:"waking", emotion, action} 经校验
+    D->>D: state.lastInteractionAt = now; state.persona = "friend"
+    D-->>S: session.message.v1 (avatar_state="waking", action∈{wake_and_wave,listen,...})
+    S-->>U: 200 + 设备命令 (waking 动画)
+
+%% ② 空闲超时 → idle / sleeping 派生与披露
+sequenceDiagram
+    participant FE as 前端/状态探测
+    participant S as server.py (/diagnostics)
+    participant T as SessionPhaseTracker
+    participant R as PersonaRegistry
+
+    Note over FE,S: 一段时间无消息（now - lastInteractionAt 增长）
+    FE->>S: GET /diagnostics
+    S->>T: derive_phase(state.lastInteractionAt)
+    alt now - last >= SLEEP_MS
+        T-->>S: "sleeping"
+    else now - last >= IDLE_MS
+        T-->>S: "idle"
+    else 否则
+        T-->>S: "awake"
     end
-    Loop->>Evt: loop.state_changed(STOPPED, stopped_reason)
-    Loop-->>Main: LoopReport
+    S->>R: get(state.persona or "friend")
+    R-->>S: PersonaProfile
+    S-->>FE: diagnostics.v1 + session{session_phase, last_interaction_at, persona, idle_ms, sleep_ms}
+    Note over FE: 若 phase=idle/sleeping，前端/轮询可发 avatar_state{state:"idle"/"sleeping"} 命令，仍走控制环(ack/TTL/retry)
 
-%% 图② 后端不可达 -> RECONNECTING -> 退避 -> 恢复（或 STOPPED）
+%% ③ 语料冒烟循环断言不变量
 sequenceDiagram
-    participant Loop as DeviceControlLoop
-    participant Backoff as BackoffController
-    participant Client as HttpDeviceCommandClient
-    participant Evt as POST /device/events
+    participant Smk as persona_corpus_smoke.py
+    participant Chk as SmokeInvariantChecker
+    participant D as dialogue.handle_session_message
+    participant St as in-memory state
 
-    Loop->>Client: get_pending(device_id, limit)
-    Client--xLoop: URLError / TimeoutError (连接错误)
-    Loop->>Loop: _on_connection_error -> state RECONNECTING
-    Loop->>Evt: loop.state_changed(RECONNECTING, detail=backend unreachable)
-    loop 退避重连，直到恢复或达上限
-        Loop->>Backoff: current_delay_ms() = min(base*2^attempts, max)
-        Loop->>Loop: sleep(backoff_ms)
-        Loop->>Client: get_pending(...)  [重连探针]
-        alt 仍失败
-            Client--xLoop: URLError
-            Loop->>Backoff: register_attempt()
-            Loop->>Evt: loop.state_changed(RECONNECTING, detail=attempt failed, backoff_ms)
-        else 探针成功（恢复）
-            Client-->>Loop: items
-            Loop->>Backoff: reset()
-            Loop->>Loop: state -> POLLING
-            Loop->>Evt: loop.state_changed(POLLING, detail=recovered)
-            Loop->>Loop: 恢复正常轮询 (回到图1)
-        end
+    loop 语料库每条自然语言 prompt
+        Smk->>D: handle_session_message(state, text, persona="friend", fullMemory=false)
+        D-->>Smk: response (session.message.v1)
+        Smk->>Chk: run_corpus_item(item, response)
+        Chk->>Chk: check_action (I1) / check_emotion (I2)
+        Chk->>Chk: check_reminder_capture (I3, 提时间必捕获)
+        Chk->>Chk: check_memory_privacy (I4, fullMemory=false → count=0)
+        Chk->>Chk: check_persona_boundary (I5, friend 不越界)
+        Chk->>Chk: check_no_crash (I6, schema + is_mock 披露)
+        Chk-->>Smk: violations[] (应为空)
     end
-    Note over Loop,Backoff: 若 Backoff.has_exceeded() -> loop.state_changed(STOPPED, detail=max reconnect attempts)
-
-%% 图③ 命令失败注入 -> 记录事件 -> 继续（不崩溃）
-sequenceDiagram
-    participant Loop as DeviceControlLoop
-    participant Client as (Fake)DeviceCommandClient
-    participant Adapter as DeviceAdapter / RaisingAdapter
-    participant Evt as POST /device/events
-
-    Loop->>Client: get_pending -> [cmd-A(失败), cmd-B(成功)]
-    Loop->>Adapter: execute(cmd-A)
-    Adapter-->>Loop: DeviceExecutionResult(success=False, should_ack=False)
-    Loop->>Evt: POST <adapter>.command_failed (post_event, 不 ack)
-    Loop->>Loop: commands_failed++ ; 不进入 ack 列表
-    Loop->>Adapter: execute(cmd-B)
-    Adapter-->>Loop: DeviceExecutionResult(success=True, should_ack=True)
-    Loop->>Evt: POST <adapter>.command_executed
-    Loop->>Client: ack_commands([cmd-B])
-    Loop->>Loop: 本轮结束，继续下一轮（环不退出）
-
-    Note over Loop,Adapter: 变体——适配器 execute 抛异常
-    Loop->>Adapter: execute(cmd)
-    Adapter--xLoop: RuntimeError (适配器异常)
-    Loop->>Loop: _on_cycle_error -> 捕获 Exception
-    Loop->>Evt: loop.cycle_failed (detail=异常类型与信息)
-    Loop->>Loop: 继续下一轮（不崩溃，不进入 RECONNECTING）
+    Note over Smk: I7 idle/wake 序列：先置 state.lastInteractionAt = now-IDLE_MS-1s
+    Smk->>D: 第二条消息（派生 phase=idle）
+    D-->>Smk: avatar_state∈{waking,speaking}, action∈{wake_and_wave,listen}
+    Smk->>Chk: check_idle_wake("idle", response)
+    Chk-->>Smk: violations[] (应为空)
+    Smk-->>Smk: 汇总 pass/fail，退出码 0/1

@@ -1,105 +1,99 @@
 classDiagram
-    class LoopState {
-        <<Enum>>
-        IDLE
-        POLLING
-        RECONNECTING
-        STOPPED
-    }
-
-    class LoopConfig {
-        +int poll_interval_ms
-        +int? max_cycles
-        +int? duration_ms
-        +str device_id
-        +str? adapter_name
-        +int limit
-        +str base_url
-    }
-
-    class BackoffController {
-        +int base_ms
-        +int max_ms
-        +int factor
-        +int max_attempts
-        +int attempts
-        +current_delay_ms() int
-        +register_attempt() void
-        +has_exceeded() bool
-        +reset() void
-    }
-
-    class LoopReport {
-        +str state
-        +int cycles
-        +int commands_executed
-        +int commands_failed
-        +int reconnects
-        +str stopped_reason
-        +int events_emitted
-    }
-
-    class DeviceControlLoop {
-        -DeviceCommandClient client
-        -DeviceAdapter adapter
-        -LoopConfig config
-        -BackoffController backoff
-        -LoopState state
-        -int cycle_count
-        -int consecutive_failures
-        -bool stopped
-        -str stopped_reason
-        +run() LoopReport
-        -_poll_once() dict
-        -_reconnect() void
-        -_emit_state_changed(state, detail) void
-        -_on_connection_error(exc) void
-        -_on_cycle_error(exc) void
-        +stop() void
-        -_snapshot() dict
-    }
-
-    class DeviceCommandClient {
-        <<Protocol>>
-        +get_pending(device_id, limit) dict
-        +post_event(event_type, detail) dict
-        +ack_commands(command_ids, device_id) dict
-    }
-
-    class DeviceAdapter {
-        <<Protocol>>
+    class PersonaProfile {
         +str name
-        +capabilities() list~str~
-        +execute(command) DeviceExecutionResult
+        +str label
+        +str description
+        +list~str~ boundaries
+        +str system_prompt_fragment
+        +frozenset~str~ allowed_actions
+        +frozenset~str~ allowed_emotions
+        +bool adult_opt_in_required
+        +list~str~ safety_notes
+        +str wake_greeting_homecoming
+        +str wake_greeting_normal
+        +is_allowed_action(action) bool
+        +is_allowed_emotion(emotion) bool
+        +to_policy_summary() dict
     }
 
-    class HttpDeviceCommandClient {
-        +str base_url
-        +get_pending(device_id, limit) dict
-        +post_event(event_type, detail) dict
-        +ack_commands(command_ids, device_id) dict
+    class PersonaRegistry {
+        -dict~str,PersonaProfile~ _profiles
+        +register(profile) void
+        +get(name) PersonaProfile
+        +names() list~str~
+        +default() PersonaProfile
+        +all_summaries() list~dict~
     }
 
-    class DeviceExecutionResult {
-        +str command_id
-        +bool success
-        +bool should_ack
-        +str event_type
-        +str detail
+    class PersonaNotFoundError {
+        <<Exception(ValueError)>>
     }
 
-    class get_device_adapter {
-        <<function>>
-        +__call__(name) DeviceAdapter
+    class SessionPhaseTracker {
+        <<static>>
+        +IDLE_MS_DEFAULT = 60000
+        +SLEEP_MS_DEFAULT = 300000
+        +PHASES = (awake, idle, sleeping)
+        +derive_phase(last_interaction_at, now) str
+        +idle_ms() int
+        +sleep_ms() int
     }
 
-    DeviceControlLoop --> DeviceCommandClient : uses (injected)
-    DeviceControlLoop --> DeviceAdapter : uses (injected)
-    DeviceControlLoop *-- BackoffController : owns
-    DeviceControlLoop ..> LoopConfig : configured by
-    DeviceControlLoop ..> LoopReport : returns
-    DeviceControlLoop ..> run_once : calls each cycle
-    DeviceControlLoop ..> get_device_adapter : resolves adapter
-    HttpDeviceCommandClient ..|> DeviceCommandClient : implements
-    DeviceControlLoop ..> DeviceExecutionResult : consumes
-    note for DeviceControlLoop "复用 run_once / get_device_adapter\n零改动 server.py 与 mock_device_runner.py"
+    class SmokeInvariantChecker {
+        +ALLOWED_ACTIONS frozenset
+        +ALLOWED_EMOTIONS frozenset
+        +FORBIDDEN_PATTERNS list~str~
+        +check_action(reply) list~str~
+        +check_emotion(reply) list~str~
+        +check_reminder_capture(text, tool_calls) list~str~
+        +check_memory_privacy(full_memory, state) list~str~
+        +check_persona_boundary(reply, profile) list~str~
+        +check_no_crash(response, debug) list~str~
+        +check_idle_wake(phase_before, response) list~str~
+        +run_corpus_item(item, response) list~str~
+    }
+
+    class DialogueOrchestrator {
+        <<module: dialogue.py>>
+        +handle_session_message(state, text, nickname, persona, full_memory, device_id, device_capabilities) dict
+        +build_safety(persona) dict
+        +build_device_commands(reply, reminders, audio, avatar_state) list
+        -_wake_greeting(profile, phase, text) str
+        -_validate_reply_within_persona(reply, profile) void
+    }
+
+    class MockLLMProvider {
+        +name = "mock"
+        +generate(text, nickname, persona, summary_memory) dict
+    }
+
+    class DoubaoProvider {
+        +name = "doubao"
+        +generate(text, nickname, persona, summary_memory) dict
+        -_build_payload(...) dict
+    }
+
+    class DeviceCommands {
+        <<module: device_commands.py>>
+        +ALLOWED_AVATAR_STATES = {idle,listening,thinking,speaking,sleeping,offline,error,waking}
+        +validate_device_command(command) dict
+    }
+
+    class Server {
+        <<module: server.py>>
+        +build_policy(state) dict
+        +build_diagnostics(state) dict
+    }
+
+    PersonaRegistry "1" *-- "many" PersonaProfile : holds
+    PersonaRegistry ..> PersonaNotFoundError : raises on unknown
+    DialogueOrchestrator ..> PersonaRegistry : resolves persona (400 on unknown)
+    DialogueOrchestrator ..> SessionPhaseTracker : derive phase
+    DialogueOrchestrator ..> DeviceCommands : avatar_state="waking" validated
+    DialogueOrchestrator ..> SmokeInvariantChecker : used by smoke tool only
+    MockLLMProvider ..> PersonaRegistry : selects greeting / boundary
+    DoubaoProvider ..> PersonaRegistry : injects system_prompt_fragment + whitelist
+    Server ..> PersonaRegistry : personas in /policy
+    Server ..> SessionPhaseTracker : session_phase in /diagnostics
+    note for DialogueOrchestrator "persona解析 / 白名单校验 / 相位派生 / waking注入 全部收口于此"
+    note for DeviceCommands "waking 经既有 _validate_avatar_state 校验，不绕过适配器边界"
