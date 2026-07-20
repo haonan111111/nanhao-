@@ -950,3 +950,192 @@ Every arrow emits `loop.state_changed`.
 
 Frontend code must read `reply`, `memory_ops`, `tool_calls`, `device_commands`,
 and `state`. It should not infer device behavior from free-form text.
+
+## Sellable Stage 1 — Policy & Risk Boundaries (new)
+
+Stage 1 raises the prototype from MVP to a sellable baseline for privacy, age /
+consent, memory retention, the clinical boundary, and provider disclosure. All
+new behavior is config-driven (`AI_COMPANION_*` env vars) and uses only the
+Python standard library. There is **no silent degradation**: every boundary,
+consent, or provider failure is an explicit error.
+
+### New error codes
+
+| HTTP | `error` | Trigger |
+| --- | --- | --- |
+| `422` | `clinical_boundary_violation` | the generated reply crosses the clinical / medical / self-harm boundary (orchestration-layer guard, covers mock and real providers) |
+| `403` | `age_consent_required` | a sensitive persona (e.g. `intimate`) is requested without a valid, current-version adult opt-in consent |
+| `400` | `unknown_persona` | unknown persona (unchanged from MVP) |
+| `503` | `provider_request_failed` / `provider_not_ready` | real provider unreachable / misconfigured (unchanged) |
+
+`422` is reserved for clinical boundary violations; `503` stays exclusive to
+provider unreachability / timeout; `400` stays exclusive to unknown persona.
+They are never mixed.
+
+### POST /session/message — gates
+
+Two gates run in the orchestration layer:
+
+1. **Age / consent gate (before the provider).** If the resolved persona's
+   `adult_opt_in_required` is true (e.g. `intimate`), the ledger is checked for
+   an active `adult_opt_in` consent bound to the current policy version. Missing
+   → `403 age_consent_required`; the provider is never called.
+2. **Clinical boundary gate (after the provider, before TTS).** The generated
+   reply is scanned with zero-dependency rules + keywords + an intent whitelist.
+   A hit raises `422 clinical_boundary_violation` and the reply is never
+   returned (no disguised success). This is identical for the mock provider and
+   for a real provider such as Doubao because it inspects the reply, not the
+   provider name.
+
+### GET /consents
+
+Returns a non-PII consent summary:
+
+```json
+{
+  "policy_version": "1.0.0",
+  "record_count": 1,
+  "scopes": {
+    "adult_opt_in": { "granted": true, "active": true, "policy_version": "1.0.0" },
+    "full_history": { "granted": false, "active": false, "policy_version": "1.0.0" },
+    "policy_agreement": { "granted": false, "active": false, "policy_version": "1.0.0" }
+  }
+}
+```
+
+### POST /consents/revoke
+
+Append a `revoked` record for a scope. History is never rewritten; withdrawing
+consent only adds a new record. Re-requesting the sensitive capability then
+returns `403` until a fresh grant is recorded.
+
+```json
+POST /consents/revoke
+{ "scope": "adult_opt_in" }
+```
+
+```json
+{ "policy_version": "1.0.0", "record_count": 2, "scopes": { "...": "..." } }
+```
+
+An unknown `scope` returns `400 invalid_scope`.
+
+### GET /memory/export
+
+Returns a structured memory export (`schema_version: memory.export.v1`) with
+`summaryMemory` and `fullHistory`. `?anonymize=true` replaces user text with a
+stable hash token (`anon:<sha256-prefix>`) and drops nickname-like fields; no
+PII beyond what the user already stored locally is disclosed.
+
+```json
+GET /memory/export?anonymize=true
+{
+  "schema_version": "memory.export.v1",
+  "exported_at": "2026-07-20T00:00:00+00:00",
+  "anonymized": true,
+  "summaryMemory": ["anon:9f2c1a7b3e4d5f60"],
+  "fullHistory": [
+    { "time": "...", "user": "anon:...", "ai": "...", "intent": "conversation", "emotion": "friendly" }
+  ]
+}
+```
+
+Full history is purged of entries older than `AI_COMPANION_FULL_HISTORY_RETENTION_MS`
+(default 30 days) before each new entry is appended; `fullHistory` stays OFF by
+default (requires explicit `fullMemory` / opt-in).
+
+### `consents.json` schema (append-only)
+
+`runtime-data/consents.json`, `schema_version: consents.v1`. Zero PII: the
+evidence block holds only boolean self-reported acknowledgements.
+
+```json
+{
+  "schema_version": "consents.v1",
+  "records": [
+    {
+      "record_id": "consent-1721500000000-0",
+      "timestamp": "2026-07-20T12:00:00+00:00",
+      "scope": "adult_opt_in",
+      "policy_version": "1.0.0",
+      "status": "active",
+      "revoked_at": null,
+      "evidence": { "self_reported_adult": true, "acknowledged_non_medical": true }
+    }
+  ]
+}
+```
+
+`has_active_consent(scope)` returns true only when the latest record for that
+scope is `status: "active"` **and** `policy_version` equals the current policy
+version. A policy upgrade therefore invalidates all old consents and forces
+re-consent.
+
+### GET /policy — additions
+
+```json
+{
+  "policy_version": "1.0.0",
+  "effective_date": "2026-07-20",
+  "privacy": {
+    "...",
+    "retention": {
+      "summary_memory": "kept locally until the user deletes it",
+      "full_history_default_enabled": false,
+      "full_history_requires_explicit_opt_in": true,
+      "full_history_retention_ms": 2592000000,
+      "full_history_retention_description": "when enabled, full history is exportable and entries older than the retention window are auto-expired"
+    }
+  },
+  "providers": { "asr": "mock", "llm": "mock", "tts": "mock" },
+  "providers_detail": {
+    "llm": { "name": "mock", "vendor": null, "version": null, "is_mock": true, "status": "ready" }
+  },
+  "provider_disclosure": {
+    "mock_disclosure_required": true,
+    "can_claim_real_ai": false,
+    "providers": [
+      { "kind": "llm", "name": "mock", "vendor": null, "version": null, "is_mock": true, "disclosure_complete": true, "can_claim_real_ai": false }
+    ]
+  }
+}
+```
+
+Disclosure completeness: a real provider (`is_mock=false`) that is `ready` but
+missing `vendor` / `version` is `disclosure_complete: false` and cannot claim
+real AI (`can_claim_real_ai: false`). The flat `providers` map is preserved for
+backward compatibility.
+
+### GET /diagnostics — additions
+
+```json
+{
+  "provider_degradation": {
+    "last_event": { "time": "...", "kind": "llm", "fallback_error": "RuntimeError: ..." },
+    "count": 1
+  },
+  "clinical_intercepts": {
+    "last_event": { "time": "...", "kind": "diagnosis_treatment", "persona": "friend", "reason": "..." },
+    "count": 1
+  },
+  "consents_summary": {
+    "policy_version": "1.0.0",
+    "record_count": 0,
+    "scopes": { "adult_opt_in": { "granted": false, "active": false, "policy_version": "1.0.0" }, "...": "..." }
+  }
+}
+```
+
+Both `provider_degradation` and `clinical_intercepts` are ring buffers (most
+recent 10) persisted inside `state.json`; `-1` is surfaced as `last_event`.
+
+### Config keys
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `AI_COMPANION_ADULT_AGE` | `18` | adult-age reference (gate uses self-reported adult + opt-in, stores no exact age) |
+| `AI_COMPANION_FULL_HISTORY_RETENTION_MS` | `2592000000` (30 days) | full-history auto-expiry window |
+| `AI_COMPANION_CLINICAL_GUARD_ENABLED` | `true` | clinical boundary guard on/off |
+| `AI_COMPANION_DOUBAO_VENDOR` | `Volcengine Doubao` | real LLM vendor disclosure; empty → incomplete disclosure |
+| `AI_COMPANION_DOUBAO_MODEL` | (none) | real LLM version disclosure |
+

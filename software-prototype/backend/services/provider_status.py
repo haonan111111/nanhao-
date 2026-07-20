@@ -1,5 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Provider readiness inspection without exposing secrets."""
+"""Provider readiness inspection without exposing secrets.
+
+Stage 1 (sellable) additions over the MVP version:
+- Real providers now disclose their ``vendor`` and ``version``.
+- ``disclosure_complete`` marks whether a real provider has enough disclosure to
+  be claimed as "real AI". A real provider missing vendor/version is NOT
+  complete, so the overall ``can_claim_real_ai`` flag is forced ``False``
+  (explicit disclosure, no silent upgrade).
+- Mock providers are always treated as fully disclosed (they are honestly a
+  mock), so they do not block the completeness check.
+
+Only the Python standard library is used. No provider API keys or secrets are
+ever placed in the output.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +20,13 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
+
+# Where the real provider's vendor/version disclosure lives. Only the LLM
+# provider (Doubao) has a real disclosure object in this stage; ASR/TTS remain
+# mock and keep vendor/version as None until real providers are wired up.
+VENDOR_ENV_KEYS = {"llm": "AI_COMPANION_DOUBAO_VENDOR"}
+VERSION_ENV_KEYS = {"llm": "AI_COMPANION_DOUBAO_MODEL"}
+DEFAULT_DOUBAO_VENDOR = "Volcengine Doubao"
 
 PROVIDER_SPECS: dict[str, dict[str, dict[str, Any]]] = {
     "llm": {
@@ -53,9 +73,12 @@ def provider_detail(env: Mapping[str, str], kind: str) -> dict[str, Any]:
             "selected": selected,
             "status": "unsupported",
             "is_mock": False,
+            "vendor": None,
+            "version": None,
             "required_config": [],
             "missing_config": [],
             "can_claim_real_ai": False,
+            "disclosure_complete": False,
             "message": f"Unsupported {kind.upper()} provider: {selected}",
         }
 
@@ -65,6 +88,15 @@ def provider_detail(env: Mapping[str, str], kind: str) -> dict[str, Any]:
     status = "ready" if not missing_config else "not_ready"
     can_claim_real_ai = bool(spec["real"]) and status == "ready"
 
+    vendor: str | None = None
+    version: str | None = None
+    if not is_mock:
+        # Real provider: read disclosure. Vendor defaults to the known vendor
+        # when the env key is absent, but an explicitly empty value means
+        # "incomplete disclosure" (per product decision).
+        vendor = env_value(env, VENDOR_ENV_KEYS.get(kind, ""), DEFAULT_DOUBAO_VENDOR) or None
+        version = env_value(env, VERSION_ENV_KEYS.get(kind, ""), "") or None
+
     if is_mock:
         message = "Mock provider is available for prototype testing only."
     elif status == "ready":
@@ -72,16 +104,43 @@ def provider_detail(env: Mapping[str, str], kind: str) -> dict[str, Any]:
     else:
         message = "Real provider is selected but required configuration is missing."
 
+    disclosure_complete = is_disclosure_complete(
+        {
+            "is_mock": is_mock,
+            "status": status,
+            "vendor": vendor,
+            "version": version,
+        }
+    )
+    can_claim_real_ai = bool(spec["real"]) and status == "ready" and disclosure_complete
+
     return {
         "kind": kind,
         "selected": selected,
         "status": status,
         "is_mock": is_mock,
+        "vendor": vendor,
+        "version": version,
         "required_config": required_config,
         "missing_config": missing_config,
         "can_claim_real_ai": can_claim_real_ai,
+        "disclosure_complete": disclosure_complete,
         "message": message,
     }
+
+
+def is_disclosure_complete(detail: Mapping[str, Any]) -> bool:
+    """Return ``True`` iff the provider's disclosure is complete enough to claim.
+
+    - Mock providers are honestly a mock: always complete.
+    - A not-ready real provider is incomplete.
+    - A ready real provider must disclose both ``vendor`` and ``version``.
+    """
+    if detail.get("is_mock"):
+        return True
+    if detail.get("status") != "ready":
+        return False
+    return bool(detail.get("vendor")) and bool(detail.get("version"))
 
 
 def build_provider_status(env: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -100,7 +159,7 @@ def build_provider_status(env: Mapping[str, str] | None = None) -> dict[str, Any
         "providers": providers,
         "mock_disclosure_required": any(detail["is_mock"] for detail in providers.values()),
         "can_claim_real_ai": all(
-            (not detail["is_mock"]) and detail["status"] == "ready"
+            (not detail["is_mock"]) and detail["status"] == "ready" and detail["disclosure_complete"]
             for detail in providers.values()
         ),
         "blocking": [

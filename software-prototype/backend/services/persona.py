@@ -62,6 +62,14 @@ class PersonaProfile:
         """Return ``True`` if ``emotion`` is within this persona's whitelist."""
         return emotion in self.allowed_emotions
 
+    def requires_age_consent(self) -> bool:
+        """Return ``True`` if this persona requires an adult opt-in gate.
+
+        Thin accessor over ``adult_opt_in_required`` used by the orchestration
+        layer's age/consent gate so the gate does not touch raw fields.
+        """
+        return bool(self.adult_opt_in_required)
+
     def to_policy_summary(self) -> dict[str, Any]:
         """Return a disclosure-safe summary for ``/policy`` and diagnostics."""
         return {

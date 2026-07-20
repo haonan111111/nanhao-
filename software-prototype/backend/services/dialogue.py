@@ -25,11 +25,16 @@ from datetime import datetime, timedelta, timezone
 from itertools import count
 from typing import Any
 
+from services.clinical_guard import ClinicalGuard
+from services.consent_ledger import ConsentLedger, ConsentScope
 from services.device_commands import (
     filter_supported_device_commands,
     validate_device_command,
     validate_execution_options,
 )
+from services.event_log import record_clinical_intercept, record_provider_degradation
+from services.exceptions import AgeConsentRequired, ClinicalBoundaryViolation
+from services.memory_export import MemoryExporter, default_retention_ms
 from services.persona import DEFAULT_PERSONA, PersonaNotFoundError, PersonaProfile, PersonaRegistry
 from services.providers import get_llm_provider
 from services.providers.mock import MockLLMProvider
@@ -309,6 +314,15 @@ def handle_session_message(
     # Resolve the persona up front. Unknown personas raise PersonaNotFoundError,
     # which the HTTP server maps to HTTP 400 (no silent fallback to "friend").
     profile = PersonaRegistry.get(persona)
+
+    # Age/consent gate: sensitive personas (e.g. intimate) require a valid,
+    # current-version adult opt-in consent. This runs BEFORE the provider so a
+    # missing consent never reaches the model (no silent fallback).
+    if profile.requires_age_consent():
+        ledger = ConsentLedger.get_default()
+        if not ledger.has_active_consent(ConsentScope.ADULT_OPT_IN.value):
+            raise AgeConsentRequired(scope=ConsentScope.ADULT_OPT_IN.value)
+
     now = datetime.now(timezone.utc)
     phase = SessionPhaseTracker.derive_phase(state.get("lastInteractionAt"), now)
 
@@ -323,6 +337,9 @@ def handle_session_message(
         )
     except Exception as exc:  # Keep mock prototype resilient without hiding real provider failures.
         if provider.name != "mock":
+            # A real provider degraded: record it (no silent mock success), then
+            # surface the failure so the HTTP layer can return 503.
+            record_provider_degradation(state, "llm", f"{type(exc).__name__}: {exc}")
             raise
         fallback_error = f"{type(exc).__name__}: {exc}"
         provider = MockLLMProvider()
@@ -337,6 +354,16 @@ def handle_session_message(
     # returning an out-of-whitelist action/emotion is an explicit error.
     _validate_reply_within_persona(reply, profile)
 
+    # Clinical/medical boundary gate (orchestration-layer single point). This
+    # covers BOTH the mock provider and any real provider (e.g. Doubao) because
+    # it inspects the generated reply, never the provider name. A violation is a
+    # hard error: the reply is never returned (no disguised success).
+    clinical_guard = ClinicalGuard.from_env()
+    verdict = clinical_guard.evaluate(reply, persona)
+    if verdict.violated:
+        record_clinical_intercept(state, verdict.kind, persona, verdict.reason)
+        raise ClinicalBoundaryViolation(kind=verdict.kind, reason=verdict.reason)
+
     tts_provider = get_tts_provider()
     tts_fallback_error: str | None = None
     try:
@@ -347,6 +374,8 @@ def handle_session_message(
         )
     except Exception as exc:
         if tts_provider.name != "mock":
+            # A real TTS provider degraded: record it, never disguise success.
+            record_provider_degradation(state, "tts", f"{type(exc).__name__}: {exc}")
             raise
         tts_fallback_error = f"{type(exc).__name__}: {exc}"
         tts_provider = MockTTSProvider()
@@ -383,6 +412,8 @@ def handle_session_message(
 
     state["fullHistoryEnabled"] = full_memory
     if full_memory:
+        # Enforce the full-history retention window before appending a new entry.
+        MemoryExporter.purge_expired(state, default_retention_ms())
         state["fullHistory"] = [
             {
                 "time": utc_now(),

@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 from services.asr import get_asr_provider
 from services.asr.mock import MockASRProvider
+from services.consent_ledger import ConsentLedger, ConsentScope
 from services.device_adapter_status import build_device_adapter_status
 from services.device_commands import (
     DEFAULT_COMMAND_TTL_MS,
@@ -33,7 +34,11 @@ from services.dialogue import (
     utc_after_ms,
     utc_now,
 )
+from services.event_log import latest_clinical, latest_degradation
+from services.exceptions import AgeConsentRequired, ClinicalBoundaryViolation
+from services.memory_export import MemoryExporter
 from services.persona import DEFAULT_PERSONA, PersonaNotFoundError, PersonaRegistry
+from services.policy_version import PolicyVersion
 from services.provider_status import build_provider_status
 
 
@@ -54,6 +59,9 @@ ENDPOINTS = [
     "/session/debug",
     "/memory/summary",
     "/memory/full-history",
+    "/memory/export",
+    "/consents",
+    "/consents/revoke",
     "/reminders",
     "/device/events",
     "/device/commands",
@@ -197,7 +205,10 @@ def device_capabilities_error(exc: Exception) -> dict[str, Any]:
     }
 
 
-def handle_asr_transcribe(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def handle_asr_transcribe(
+    state: dict[str, Any],
+    body: dict[str, Any],
+) -> tuple[int, dict[str, Any]]:
     provider_status = build_provider_status()
     unavailable = provider_unavailable_payload(provider_status, ["asr"])
     if unavailable:
@@ -226,8 +237,17 @@ def handle_asr_transcribe(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         )
     except Exception as exc:
         if provider.name != "mock":
+            # A real ASR provider degraded: record it; surface 503, never a mock
+            # disguise. The caller persists state so the event reaches
+            # /diagnostics.
+            from services.event_log import record_provider_degradation
+
+            record_provider_degradation(state, "asr", f"{type(exc).__name__}: {exc}")
             return 503, provider_runtime_error_payload("asr", provider_status, exc)
         fallback_error = f"{type(exc).__name__}: {exc}"
+        from services.event_log import record_provider_degradation
+
+        record_provider_degradation(state, "asr", fallback_error)
         provider = MockASRProvider()
         transcript = provider.transcribe(
             audio_base64=audio_base64,
@@ -250,7 +270,7 @@ def handle_asr_transcribe(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
 
 
 def handle_voice_message(state: dict[str, Any], body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    asr_status, asr_response = handle_asr_transcribe(body)
+    asr_status, asr_response = handle_asr_transcribe(state, body)
     if asr_status != 200:
         return asr_status, asr_response
 
@@ -585,16 +605,55 @@ def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
             "idle_ms": SessionPhaseTracker.idle_ms(),
             "sleep_ms": SessionPhaseTracker.sleep_ms(),
         },
+        "provider_degradation": {
+            "last_event": latest_degradation(state),
+            "count": len(state.get("providerDegradation", [])) if isinstance(state.get("providerDegradation"), list) else 0,
+        },
+        "clinical_intercepts": {
+            "last_event": latest_clinical(state),
+            "count": len(state.get("clinicalIntercepts", [])) if isinstance(state.get("clinicalIntercepts"), list) else 0,
+        },
+        "consents_summary": ConsentLedger.get_default().summary(),
         "endpoints": ENDPOINTS,
     }
 
 
 def build_policy(state: dict[str, Any]) -> dict[str, Any]:
     status = build_provider_status()
+    from services.memory_export import default_retention_ms
+
+    providers_detail = {
+        kind: {
+            "name": detail["selected"],
+            "vendor": detail.get("vendor"),
+            "version": detail.get("version"),
+            "is_mock": detail["is_mock"],
+            "status": detail["status"],
+        }
+        for kind, detail in status["providers"].items()
+    }
+    provider_disclosure = {
+        "mock_disclosure_required": status["mock_disclosure_required"],
+        "can_claim_real_ai": status["can_claim_real_ai"],
+        "providers": [
+            {
+                "kind": kind,
+                "name": detail["selected"],
+                "vendor": detail.get("vendor"),
+                "version": detail.get("version"),
+                "is_mock": detail["is_mock"],
+                "disclosure_complete": detail.get("disclosure_complete", False),
+                "can_claim_real_ai": detail["can_claim_real_ai"],
+            }
+            for kind, detail in status["providers"].items()
+        ],
+    }
     return {
         "schema_version": "policy.v1",
         "service": "software-prototype",
         "time": utc_now(),
+        "policy_version": PolicyVersion.current(),
+        "effective_date": PolicyVersion.effective_date(),
         "product": {
             "profile": "desktop_ai_companion",
             "maturity": "prototype",
@@ -606,6 +665,16 @@ def build_policy(state: dict[str, Any]) -> dict[str, Any]:
             "full_history_can_be_deleted": True,
             "summary_memory_scope": "local_prototype_state",
             "raw_audio_storage": "not_stored_by_prototype",
+            "retention": {
+                "summary_memory": "kept locally until the user deletes it",
+                "full_history_default_enabled": False,
+                "full_history_requires_explicit_opt_in": True,
+                "full_history_retention_ms": default_retention_ms(),
+                "full_history_retention_description": (
+                    "when enabled, full history is exportable and entries older than "
+                    "the retention window are auto-expired"
+                ),
+            },
         },
         "capabilities": {
             "companionship": {
@@ -642,11 +711,9 @@ def build_policy(state: dict[str, Any]) -> dict[str, Any]:
             "llm": provider_setting("AI_COMPANION_LLM_PROVIDER"),
             "tts": provider_setting("AI_COMPANION_TTS_PROVIDER"),
         },
+        "providers_detail": providers_detail,
         "provider_readiness": status["providers"],
-        "provider_disclosure": {
-            "mock_disclosure_required": status["mock_disclosure_required"],
-            "can_claim_real_ai": status["can_claim_real_ai"],
-        },
+        "provider_disclosure": provider_disclosure,
         "personas": PersonaRegistry.all_summaries(),
         "endpoints": ENDPOINTS,
     }
@@ -711,6 +778,16 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                     "items": state.get("fullHistory", []),
                 },
             )
+            return
+
+        if parsed.path == "/memory/export":
+            query = parse_qs(parsed.query)
+            anonymize = query.get("anonymize", ["false"])[0].strip().lower() == "true"
+            json_response(self, MemoryExporter.export(state, anonymize=anonymize))
+            return
+
+        if parsed.path == "/consents":
+            json_response(self, ConsentLedger.get_default().summary())
             return
 
         if parsed.path == "/reminders":
@@ -778,7 +855,30 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                     status=400,
                 )
                 return
+            except ClinicalBoundaryViolation as exc:
+                # Clinical/medical boundary crossed in the generated reply.
+                # Persist the recorded intercept, then hard-fail with 422 and
+                # NEVER return a disguised-success reply.
+                save_state(state)
+                json_response(
+                    self,
+                    {"error": "clinical_boundary_violation", "kind": exc.kind, "message": exc.reason},
+                    status=422,
+                )
+                return
+            except AgeConsentRequired as exc:
+                # Sensitive persona requested without a valid adult opt-in.
+                save_state(state)
+                json_response(
+                    self,
+                    {"error": "age_consent_required", "scope": exc.scope, "message": exc.message},
+                    status=403,
+                )
+                return
             except Exception as exc:
+                # Real provider unreachable/timeout (or other runtime fault):
+                # surface 503, persist any recorded degradation, never mock.
+                save_state(state)
                 json_response(self, provider_runtime_error_payload("llm", provider_status, exc), status=503)
                 return
             save_state(state)
@@ -802,6 +902,8 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 return
             if status == 200:
                 save_state(state)
+            else:
+                save_state(state)
             json_response(self, response, status=status)
             return
 
@@ -819,8 +921,35 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/asr/transcribe":
-            status, response = handle_asr_transcribe(body)
+            status, response = handle_asr_transcribe(state, body)
+            save_state(state)
             json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/consents/revoke":
+            scope = str(body.get("scope", "")).strip()
+            if not scope:
+                json_response(self, {"error": "scope is required"}, status=400)
+                return
+            try:
+                ConsentScope(scope)
+            except ValueError:
+                json_response(
+                    self,
+                    {"error": "invalid_scope", "message": f"unknown consent scope: {scope!r}"},
+                    status=400,
+                )
+                return
+            ledger = ConsentLedger.get_default()
+            ledger.revoke(scope, PolicyVersion.current())
+            save_state(state)
+            json_response(self, ledger.summary())
+            return
+
+        if parsed.path == "/memory/export":
+            anonymize = str(body.get("anonymize", False))
+            anonymize = str(anonymize).strip().lower() in ("1", "true", "yes", "on")
+            json_response(self, MemoryExporter.export(state, anonymize=anonymize))
             return
 
         if parsed.path == "/memory/summary":
