@@ -2,6 +2,7 @@ package com.ai3dcompanion.acceptance.connectivity
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
@@ -12,10 +13,13 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import com.ai3dcompanion.acceptance.model.CheckStatus
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
 class ConnectivityChecker(
     context: Context,
+    private val runtimeEnvironmentDetector: RuntimeEnvironmentDetector =
+        AndroidRuntimeEnvironmentDetector,
 ) {
     private val applicationContext = context.applicationContext
 
@@ -45,6 +49,11 @@ class ConnectivityChecker(
             permission = permission.value ?: BlePermissionState.CHECK_FAILED,
             operation = operationOutcome,
             physicalSampleConfirmed = physicalSampleConfirmed,
+            runtimeEmulatorLike = try {
+                runtimeEnvironmentDetector.isEmulatorLike()
+            } catch (_: Exception) {
+                true
+            },
         )
 
         return ConnectivitySnapshot(
@@ -187,6 +196,7 @@ class ConnectivityChecker(
         else -> ActiveTransport.OTHER
     }
 
+    @SuppressLint("InlinedApi")
     private fun BlePermissionKind.androidPermission(): String = when (this) {
         BlePermissionKind.LEGACY_LOCATION -> Manifest.permission.ACCESS_FINE_LOCATION
         BlePermissionKind.SCAN -> Manifest.permission.BLUETOOTH_SCAN
@@ -233,12 +243,36 @@ class ConnectivityChecker(
                 return
             }
             scanner.startScan(androidCallback)
-            callback.succeeded()
         }
 
         @SuppressLint("MissingPermission")
         override fun stop() {
             scanCallback.getAndSet(null)?.let(scanner::stopScan)
         }
+    }
+}
+
+fun interface RuntimeEnvironmentDetector {
+    fun isEmulatorLike(): Boolean
+}
+
+object AndroidRuntimeEnvironmentDetector : RuntimeEnvironmentDetector {
+    override fun isEmulatorLike(): Boolean {
+        val fingerprint = Build.FINGERPRINT.lowercase(Locale.ROOT)
+        val model = Build.MODEL.lowercase(Locale.ROOT)
+        val manufacturer = Build.MANUFACTURER.lowercase(Locale.ROOT)
+        val hardware = Build.HARDWARE.lowercase(Locale.ROOT)
+        val product = Build.PRODUCT.lowercase(Locale.ROOT)
+        return ActivityManager.isRunningInUserTestHarness() ||
+            fingerprint.startsWith("generic") ||
+            fingerprint.contains("emulator") ||
+            model.contains("sdk_gphone") ||
+            model.contains("emulator") ||
+            model.startsWith("android sdk built for") ||
+            manufacturer == "genymotion" ||
+            hardware == "goldfish" ||
+            hardware == "ranchu" ||
+            product.contains("sdk_gphone") ||
+            product.contains("emulator")
     }
 }

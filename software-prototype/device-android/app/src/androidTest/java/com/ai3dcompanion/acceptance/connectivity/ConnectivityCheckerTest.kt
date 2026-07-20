@@ -25,7 +25,6 @@ class ConnectivityCheckerTest {
         val permissions = if (Build.VERSION.SDK_INT >= 31) {
             listOf(
                 Manifest.permission.BLUETOOTH_SCAN,
-                Manifest.permission.BLUETOOTH_ADVERTISE,
                 Manifest.permission.BLUETOOTH_CONNECT,
             )
         } else {
@@ -37,6 +36,21 @@ class ConnectivityCheckerTest {
                 permission,
             )
         }
+    }
+
+    @Test
+    fun api31AvdCannotPhysicallyPassEvenWithOperatorConfirmation() {
+        assumeTrue(Build.VERSION.SDK_INT >= 31)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue(AndroidRuntimeEnvironmentDetector.isEmulatorLike())
+
+        val snapshot = ConnectivityChecker(context).check(
+            localBackendReachable = null,
+            physicalSampleConfirmed = true,
+        )
+
+        assertEquals(CheckStatus.NOT_RUN, snapshot.bleOperation.status)
+        assertEquals("physical_verification_required", snapshot.bleOperation.code)
     }
 
     @Test
@@ -95,9 +109,7 @@ class ConnectivityCheckerTest {
     fun boundedOperationStopsAtTheInstrumentationBoundary() {
         var stopCount = 0
         val operation = object : BleOperation {
-            override fun start(callback: BleOperationCallback) {
-                callback.succeeded()
-            }
+            override fun start(callback: BleOperationCallback) = Unit
 
             override fun stop() {
                 stopCount += 1
