@@ -3,10 +3,12 @@ package com.ai3dcompanion.acceptance.metrics
 import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageInfo
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.Process
 import android.os.StatFs
+import android.view.Display
 import java.util.Collections
 
 data class DisplayModeSnapshot(
@@ -149,7 +151,16 @@ class SystemMetricsCollector(private val context: Context) {
         }
 
         val displayMode = state.capture(listOf(SystemMetricsSnapshot.FIELD_DISPLAY_MODE)) {
-            val mode = context.display?.mode ?: throw IllegalStateException()
+            val associatedDisplay = try {
+                context.display
+            } catch (_: Exception) {
+                null
+            }
+            val display = associatedDisplay
+                ?: context.getSystemService(DisplayManager::class.java)
+                    ?.getDisplay(Display.DEFAULT_DISPLAY)
+                ?: throw IllegalStateException()
+            val mode = display.mode
             DisplayModeSnapshot(
                 modeId = mode.modeId,
                 width = mode.physicalWidth,

@@ -1,8 +1,12 @@
 package com.ai3dcompanion.acceptance.metrics
 
+import android.content.Context
+import android.hardware.display.DisplayManager
 import android.os.PowerManager
 import android.os.StatFs
+import android.view.Display
 import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import com.ai3dcompanion.acceptance.MainActivity
@@ -93,6 +97,33 @@ class SystemMetricsCollectorTest {
                 fields.filterValues { it != null }.keys.sorted().joinToString(",") +
                 ";unavailable=" + snapshot.unavailableFieldCodes.joinToString(","),
         )
+    }
+
+    @Test
+    fun api31ApplicationContextUsesDefaultDisplayWhenAvailable() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val defaultDisplay = context.getSystemService(DisplayManager::class.java)
+            ?.getDisplay(Display.DEFAULT_DISPLAY)
+
+        val snapshot = SystemMetricsCollector(context).collect()
+
+        if (defaultDisplay == null) {
+            assertEquals(null, snapshot.displayMode)
+            assertTrue(
+                SystemMetricsSnapshot.FIELD_DISPLAY_MODE in snapshot.unavailableFieldCodes,
+            )
+        } else {
+            val displayMode = snapshot.displayMode
+            assertNotNull(displayMode)
+            assertTrue(displayMode!!.modeId > 0)
+            assertTrue(displayMode.width > 0)
+            assertTrue(displayMode.height > 0)
+            assertTrue(displayMode.refreshRateHz > 0.0f)
+            assertTrue(displayMode.refreshRateHz.isFinite())
+            assertTrue(
+                SystemMetricsSnapshot.FIELD_DISPLAY_MODE !in snapshot.unavailableFieldCodes,
+            )
+        }
     }
 
     private fun assertNonBlank(value: String?) {

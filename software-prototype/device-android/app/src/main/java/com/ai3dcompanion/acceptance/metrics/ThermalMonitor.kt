@@ -7,6 +7,7 @@ data class ThermalDecision(
     val stopStress: Boolean,
     val status: CheckStatus,
     val code: String?,
+    val operationErrorCodes: List<String> = emptyList(),
 )
 
 class ThermalMonitor {
@@ -26,16 +27,22 @@ class ThermalMonitor {
             return ThermalDecision(stopStress = false, status = CheckStatus.PASS, code = null)
         }
 
+        val operationErrorCodes = mutableListOf<String>()
         try {
             preservePartialReport()
         } catch (_: Exception) {
-            throw IllegalStateException("thermal_partial_report_preserve_failed")
+            operationErrorCodes += "thermal_partial_report_preserve_failed"
         }
-        stopStress()
+        try {
+            stopStress()
+        } catch (_: Exception) {
+            operationErrorCodes += "thermal_stress_stop_failed"
+        }
         return ThermalDecision(
             stopStress = true,
             status = CheckStatus.FAILED,
             code = "thermal_severe",
+            operationErrorCodes = operationErrorCodes.toList(),
         )
     }
 }

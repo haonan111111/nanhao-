@@ -117,6 +117,54 @@ class StabilityEvaluatorTest {
     }
 
     @Test
+    fun endCapturedBeforeBaselineIsNotRun() {
+        val result = StabilityEvaluator.evaluate(
+            baseline = snapshot(capturedAtEpochMillis = 2_000L),
+            end = snapshot(capturedAtEpochMillis = 1_999L),
+            thermalHistory = listOf(PowerManager.THERMAL_STATUS_NONE),
+        )
+
+        assertEquals(CheckStatus.NOT_RUN, result.status)
+        assertNull(result.memoryRatio)
+        assertFalse(result.stopStress)
+        assertEquals("metrics_invalid", result.code)
+    }
+
+    @Test
+    fun endProcessCpuBeforeBaselineIsNotRun() {
+        val result = StabilityEvaluator.evaluate(
+            baseline = snapshot(processCpuTimeMs = 1_001L),
+            end = snapshot(processCpuTimeMs = 1_000L),
+            thermalHistory = listOf(PowerManager.THERMAL_STATUS_NONE),
+        )
+
+        assertEquals(CheckStatus.NOT_RUN, result.status)
+        assertNull(result.memoryRatio)
+        assertFalse(result.stopStress)
+        assertEquals("metrics_invalid", result.code)
+    }
+
+    @Test
+    fun equalCaptureAndProcessCpuTimesAreValidForNoLoadSample() {
+        val baseline = snapshot(
+            capturedAtEpochMillis = 2_000L,
+            processCpuTimeMs = 1_000L,
+        )
+
+        val result = StabilityEvaluator.evaluate(
+            baseline = baseline,
+            end = snapshot(
+                capturedAtEpochMillis = 2_000L,
+                processCpuTimeMs = 1_000L,
+            ),
+            thermalHistory = listOf(PowerManager.THERMAL_STATUS_NONE),
+        )
+
+        assertEquals(CheckStatus.PASS, result.status)
+        assertEquals("stability_pass", result.code)
+    }
+
+    @Test
     fun snapshotCopiesAndSortsUnavailableFieldCodes() {
         val source = mutableListOf("storage_total_bytes", "app_pss_kb", "app_pss_kb")
         val snapshot = snapshot(unavailableFieldCodes = source)
@@ -169,33 +217,58 @@ class StabilityEvaluatorTest {
     }
 
     @Test
-    fun preservationFailureIsSanitizedAndDoesNotSilentlyStopStress() {
+    fun preservationFailureStillStopsStressAndReturnsStableErrorCode() {
         val calls = mutableListOf<String>()
 
-        try {
-            ThermalMonitor().handleStatus(
-                status = PowerManager.THERMAL_STATUS_SEVERE,
-                preservePartialReport = {
-                    calls += "preserve"
-                    error("sensitive report path")
-                },
-                stopStress = { calls += "stop" },
-            )
-            fail("Expected preservation failure")
-        } catch (exception: IllegalStateException) {
-            assertEquals("thermal_partial_report_preserve_failed", exception.message)
-            assertFalse(exception.message.orEmpty().contains("sensitive"))
-        }
+        val decision = ThermalMonitor().handleStatus(
+            status = PowerManager.THERMAL_STATUS_SEVERE,
+            preservePartialReport = {
+                calls += "preserve"
+                error("sensitive report path")
+            },
+            stopStress = { calls += "stop" },
+        )
 
-        assertEquals(listOf("preserve"), calls)
+        assertEquals(listOf("preserve", "stop"), calls)
+        assertTrue(decision.stopStress)
+        assertEquals(CheckStatus.FAILED, decision.status)
+        assertEquals("thermal_severe", decision.code)
+        assertEquals(
+            listOf("thermal_partial_report_preserve_failed"),
+            decision.operationErrorCodes,
+        )
+        assertFalse(decision.toString().contains("sensitive report path"))
+    }
+
+    @Test
+    fun stressStopFailureReturnsStableErrorCodeWithoutLeakingExceptionText() {
+        val calls = mutableListOf<String>()
+
+        val decision = ThermalMonitor().handleStatus(
+            status = PowerManager.THERMAL_STATUS_SEVERE,
+            preservePartialReport = { calls += "preserve" },
+            stopStress = {
+                calls += "stop"
+                error("sensitive stress controller detail")
+            },
+        )
+
+        assertEquals(listOf("preserve", "stop"), calls)
+        assertTrue(decision.stopStress)
+        assertEquals(CheckStatus.FAILED, decision.status)
+        assertEquals("thermal_severe", decision.code)
+        assertEquals(listOf("thermal_stress_stop_failed"), decision.operationErrorCodes)
+        assertFalse(decision.toString().contains("sensitive stress controller detail"))
     }
 
     private fun snapshot(
+        capturedAtEpochMillis: Long = 1_700_000_000_000L,
         totalMemoryBytes: Long? = 8_000_000_000L,
         appPssKb: Long? = 100L,
+        processCpuTimeMs: Long? = 1_000L,
         unavailableFieldCodes: Collection<String> = emptyList(),
     ): SystemMetricsSnapshot = SystemMetricsSnapshot(
-        capturedAtEpochMillis = 1_700_000_000_000L,
+        capturedAtEpochMillis = capturedAtEpochMillis,
         board = "board",
         product = "product",
         manufacturer = "manufacturer",
@@ -205,7 +278,7 @@ class StabilityEvaluatorTest {
         totalMemoryBytes = totalMemoryBytes,
         availableMemoryBytes = 4_000_000_000L,
         appPssKb = appPssKb,
-        processCpuTimeMs = 1_000L,
+        processCpuTimeMs = processCpuTimeMs,
         storageTotalBytes = 64_000_000_000L,
         storageFreeBytes = 32_000_000_000L,
         displayMode = DisplayModeSnapshot(1, 1920, 1080, 60.0f),

@@ -45,6 +45,11 @@ object StabilityEvaluator {
         ) {
             return notRun("metrics_invalid")
         }
+        if (end.capturedAtEpochMillis < baseline.capturedAtEpochMillis ||
+            end.processCpuTimeMs!! < baseline.processCpuTimeMs!!
+        ) {
+            return notRun("metrics_invalid")
+        }
 
         val baselinePss = baseline.appPssKb!!
         val endPss = end.appPssKb!!
