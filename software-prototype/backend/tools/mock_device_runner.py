@@ -27,6 +27,9 @@ class DeviceCommandClient(Protocol):
     def ack_commands(self, *, command_ids: list[str], device_id: str) -> dict[str, Any]:
         """Acknowledge successfully executed commands."""
 
+    def nack_commands(self, *, command_ids: list[str], device_id: str) -> dict[str, Any]:
+        """Report a device-side failure for commands that must not be replayed."""
+
 
 class HttpDeviceCommandClient:
     def __init__(self, base_url: str) -> None:
@@ -69,6 +72,13 @@ class HttpDeviceCommandClient:
             payload={"command_ids": command_ids, "device_id": device_id},
         )
 
+    def nack_commands(self, *, command_ids: list[str], device_id: str) -> dict[str, Any]:
+        return self._request(
+            "/device/commands/nack",
+            method="POST",
+            payload={"command_ids": command_ids, "device_id": device_id},
+        )
+
 
 def run_once(
     client: DeviceCommandClient,
@@ -83,6 +93,7 @@ def run_once(
     commands = raw_items if isinstance(raw_items, list) else []
 
     acked_command_ids: list[str] = []
+    nacked_command_ids: list[str] = []
     events: list[dict[str, str]] = []
     failed = 0
 
@@ -94,24 +105,37 @@ def run_once(
         event_detail = f"{result.command_id} {result.detail}".strip()
         client.post_event(event_type=result.event_type, detail=event_detail)
         events.append({"type": result.event_type, "detail": result.detail, "command_id": result.command_id})
-        if result.should_ack:
+        if result.nack:
+            # Explicit device-side failure: remove from pending (no replay)
+            # and count as failed. The server records a ``command.nack``
+            # device-communication event.
+            nacked_command_ids.append(result.command_id)
+            if not result.success:
+                failed += 1
+        elif result.should_ack:
             acked_command_ids.append(result.command_id)
-        if not result.success:
+        elif not result.success:
             failed += 1
 
     ack_response: dict[str, Any] | None = None
     if acked_command_ids:
         ack_response = client.ack_commands(command_ids=acked_command_ids, device_id=device_id)
+    nack_response: dict[str, Any] | None = None
+    if nacked_command_ids:
+        nack_response = client.nack_commands(command_ids=nacked_command_ids, device_id=device_id)
 
     return {
         "device_id": device_id,
         "adapter": adapter.name,
         "polled": len(commands),
         "executed": len(acked_command_ids),
+        "nacked": len(nacked_command_ids),
         "failed": failed,
         "acked_command_ids": acked_command_ids,
+        "nacked_command_ids": nacked_command_ids,
         "events": events,
         "ack_response": ack_response,
+        "nack_response": nack_response,
     }
 
 

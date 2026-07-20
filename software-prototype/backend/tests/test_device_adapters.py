@@ -135,15 +135,21 @@ class DeviceAdapterTests(unittest.TestCase):
                 get_device_adapter()
 
         self.assertIn("AI_COMPANION_DEVICE_HTTP_BASE_URL is required", str(error.exception))
-        self.assertEqual(["http", "mock"], error.exception.supported_adapters)
+        self.assertEqual(
+            ["bluetooth", "http", "mock", "serial"],
+            sorted(error.exception.supported_adapters),
+        )
 
     def test_factory_rejects_unsupported_adapter_name(self) -> None:
-        with patch.dict(os.environ, {"AI_COMPANION_DEVICE_ADAPTER": "serial"}, clear=True):
+        with patch.dict(os.environ, {"AI_COMPANION_DEVICE_ADAPTER": "lan"}, clear=True):
             with self.assertRaises(DeviceAdapterConfigError) as error:
                 get_device_adapter()
 
-        self.assertIn("unsupported device adapter: serial", str(error.exception))
-        self.assertEqual(["http", "mock"], error.exception.supported_adapters)
+        self.assertIn("unsupported device adapter: lan", str(error.exception))
+        self.assertEqual(
+            ["bluetooth", "http", "mock", "serial"],
+            sorted(error.exception.supported_adapters),
+        )
 
     def test_http_adapter_posts_command_and_acks_on_vendor_ok(self) -> None:
         with VendorServer([{"ok": True, "detail": "played"}]) as server:

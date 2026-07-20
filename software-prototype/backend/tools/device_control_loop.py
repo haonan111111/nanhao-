@@ -33,6 +33,7 @@ if __package__ in (None, ""):
 
 from tools.mock_device_runner import HttpDeviceCommandClient, run_once
 from services.device_adapters import DeviceAdapter, get_device_adapter
+from services.device_adapters.base import DeviceTransportError
 from services.device_adapter_status import build_device_adapter_status
 
 
@@ -137,7 +138,7 @@ def is_connection_error(exc: BaseException) -> bool:
     exception is treated as an in-cycle fault: recorded as ``loop.cycle_failed``
     and the loop continues without crashing.
     """
-    return isinstance(exc, (urllib.error.URLError, OSError, TimeoutError))
+    return isinstance(exc, (urllib.error.URLError, OSError, TimeoutError, DeviceTransportError))
 
 
 # --------------------------------------------------------------------------- #

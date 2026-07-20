@@ -108,3 +108,50 @@ def degradation_count(state: dict[str, Any]) -> int:
     """Return the number of retained provider-degradation events."""
     events = state.get("providerDegradation")
     return len(events) if isinstance(events, list) else 0
+
+
+# --------------------------------------------------------------------------- #
+# Stage 3: device-communication event ring buffer
+# --------------------------------------------------------------------------- #
+def record_device_event(
+    state: dict[str, Any],
+    kind: str,
+    reason: str | None = None,
+    device_id: str | None = None,
+) -> dict[str, Any]:
+    """Append a device-communication event and return the appended record.
+
+    Curated device-communication events (pairing failure, reconnect
+    exhaustion, transport downgrade, firmware failure, command nack/timeout)
+    live in ``state["deviceCommEvents"]`` so ``/diagnostics`` can disclose
+    the most recent incident without touching the raw ``deviceEvents``
+    stream used by ``GET /device/events``.
+
+    The record never contains tokens or secrets (only ``kind`` / ``reason`` /
+    ``time`` / optional ``device_id``).
+    """
+    _ensure_list(state, "deviceCommEvents")
+    record: dict[str, Any] = {
+        "time": utc_now(),
+        "kind": kind,
+        "reason": reason,
+    }
+    if device_id is not None:
+        record["device_id"] = device_id
+    state["deviceCommEvents"].append(record)
+    state["deviceCommEvents"] = state["deviceCommEvents"][-MAX_EVENTS:]
+    return record
+
+
+def latest_device_event(state: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the most recent device-communication event, or ``None``."""
+    events = state.get("deviceCommEvents")
+    if isinstance(events, list) and events:
+        return events[-1]
+    return None
+
+
+def device_event_count(state: dict[str, Any]) -> int:
+    """Return the number of retained device-communication events."""
+    events = state.get("deviceCommEvents")
+    return len(events) if isinstance(events, list) else 0

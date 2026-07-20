@@ -3,8 +3,14 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
+from services.event_log import record_device_event, utc_now
+
+
+DEFAULT_ACK_TIMEOUT_MS = 30000
+MAX_ACK_TIMEOUT_MS = 300000
 
 MAX_TTS_TEXT_LENGTH = 500
 MAX_REMINDER_ITEMS = 50
@@ -274,3 +280,111 @@ def filter_supported_device_commands(
                 }
             )
     return supported, skipped
+
+
+def ack_timeout_ms() -> int:
+    """Return the configured ack-timeout window (ms) for device commands.
+
+    Config driven via ``AI_COMPANION_DEVICE_ACK_TIMEOUT_MS`` (default
+    ``DEFAULT_ACK_TIMEOUT_MS``); clamped to ``[1, MAX_ACK_TIMEOUT_MS]``.
+    """
+    raw = os.environ.get("AI_COMPANION_DEVICE_ACK_TIMEOUT_MS")
+    if raw is None or str(raw).strip() == "":
+        return DEFAULT_ACK_TIMEOUT_MS
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return DEFAULT_ACK_TIMEOUT_MS
+    if value <= 0:
+        return DEFAULT_ACK_TIMEOUT_MS
+    return min(value, MAX_ACK_TIMEOUT_MS)
+
+
+def nack_device_commands(
+    state: dict[str, Any],
+    body: dict[str, Any],
+) -> tuple[int, dict[str, Any]]:
+    """Remove explicitly-nacked commands (device reported failure).
+
+    Mirrors :func:`ack_device_commands` but records a ``nack`` drop and a
+    curated ``command.nack`` device-communication event so the failure is
+    visible in ``/diagnostics``. Nacked commands are NOT replayed and
+    count toward ``commands_failed`` (``run_once`` semantics).
+
+    Returns ``(HTTP status, response dict)`` so the server endpoint can
+    forward it directly.
+    """
+    raw_command_ids = body.get("command_ids")
+    if not isinstance(raw_command_ids, list):
+        return 400, {"error": "command_ids is required"}
+    command_ids = [str(command_id).strip() for command_id in raw_command_ids if str(command_id).strip()]
+    if not command_ids:
+        return 400, {"error": "command_ids is required"}
+
+    pending = list(state.get("deviceCommands", []))
+    pending_by_id = {
+        command.get("command_id"): command
+        for command in pending
+        if isinstance(command, dict) and command.get("command_id")
+    }
+
+    nacked: list[dict[str, Any]] = []
+    missing: list[str] = []
+    rejected: list[dict[str, str]] = []
+    for command_id in command_ids:
+        command = pending_by_id.get(command_id)
+        if command is None:
+            missing.append(command_id)
+            continue
+        command_device_id = str(command.get("device_id", "unknown")).strip() or "unknown"
+        if command_device_id != (str(body.get("device_id", "unknown")).strip() or "unknown"):
+            rejected.append(
+                {
+                    "command_id": command_id,
+                    "reason": "device_mismatch",
+                    "device_id": command_device_id,
+                }
+            )
+            continue
+        nacked.append(command)
+
+    nacked_ids = {command.get("command_id") for command in nacked}
+    state["deviceCommands"] = [
+        command for command in pending if command.get("command_id") not in nacked_ids
+    ]
+    drop_records: list[dict[str, Any]] = []
+    for command in nacked:
+        drop_records.append(
+            {
+                "time": utc_now(),
+                "command_id": command.get("command_id"),
+                "device_id": command.get("device_id"),
+                "type": command.get("type"),
+                "reason": "nack",
+            }
+        )
+        record_device_event(
+            state,
+            "command.nack",
+            reason="nack",
+            device_id=command.get("device_id"),
+        )
+    if drop_records:
+        state["deviceCommandDrops"] = [
+            *drop_records,
+            *state.get("deviceCommandDrops", []),
+        ][:100]
+    return 200, {
+        "schema_version": "device.commands.nack.v1",
+        "nacked": nacked,
+        "missing": missing,
+        "rejected": rejected,
+        "pending_count": len(state.get("deviceCommands", [])),
+        "nack": {
+            "time": utc_now(),
+            "device_id": str(body.get("device_id", "unknown")).strip() or "unknown",
+            "command_ids": [command["command_id"] for command in nacked],
+            "missing": missing,
+            "rejected": rejected,
+        },
+    }

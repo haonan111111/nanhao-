@@ -73,6 +73,15 @@ class PolicyApiTests(unittest.TestCase):
         self.assertEqual("blocked", capabilities["psychological_diagnosis"]["status"])
         self.assertEqual("blocked", capabilities["medical_treatment"]["status"])
 
+        # Stage 3 additive capability: device communication must be disclosed
+        # (adapter selected + transport) without breaking the existing gates.
+        device_comm = capabilities["device_communication"]
+        self.assertIn("adapter_selected", device_comm)
+        self.assertIn("transport", device_comm)
+        self.assertEqual("supported", device_comm["wifi_http"])
+        self.assertEqual("planned_stub", device_comm["bluetooth"])
+        self.assertEqual("planned_stub", device_comm["serial"])
+
         self.assertEqual({"asr": "mock", "llm": "mock", "tts": "mock"}, data["providers"])
         self.assertTrue(data["provider_disclosure"]["mock_disclosure_required"])
         self.assertIn("/policy", data["endpoints"])

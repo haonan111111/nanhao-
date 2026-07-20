@@ -18,6 +18,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
 from server import PrototypeHandler  # noqa: E402
+from services.device_pairing import DeviceTrustLedger  # noqa: E402
 
 
 class DeviceCommandApiTests(unittest.TestCase):
@@ -58,9 +59,27 @@ class DeviceCommandApiTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.request_json("/device/commands", method="DELETE")
+        self.pair_device("prototype-device")
 
     def tearDown(self) -> None:
         self.request_json("/device/commands", method="DELETE")
+        DeviceTrustLedger.clear_default()
+
+    def pair_device(self, device_id: str = "prototype-device") -> None:
+        status, data = self.request_json(
+            "/device/pair",
+            method="POST",
+            payload={"device_id": device_id},
+        )
+        self.assertEqual(200, status)
+        token = data["pairing_token"]
+        status, data = self.request_json(
+            "/device/pair/confirm",
+            method="POST",
+            payload={"device_id": device_id, "token": token},
+        )
+        self.assertEqual(200, status)
+        self.assertTrue(data["paired"])
 
     def test_voice_message_queues_pending_commands_with_unique_ids(self) -> None:
         status, data = self.request_json(
@@ -340,6 +359,7 @@ class DeviceCommandApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(200, status)
+        self.pair_device("other-device")
         status, created = self.request_json(
             "/device/commands",
             method="POST",

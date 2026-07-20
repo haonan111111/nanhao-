@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import time
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
@@ -23,10 +24,13 @@ from services.device_commands import (
     DeviceCapabilityValidationError,
     DeviceCommandValidationError,
     default_device_capabilities,
+    nack_device_commands,
+    ack_timeout_ms,
     validate_device_capabilities,
     validate_device_command,
     validate_execution_options,
 )
+from services.device_pairing import DeviceTrustLedger, hash_token
 from services.dialogue import (
     SessionPhaseTracker,
     handle_session_message,
@@ -34,8 +38,22 @@ from services.dialogue import (
     utc_after_ms,
     utc_now,
 )
-from services.event_log import latest_clinical, latest_degradation
-from services.exceptions import AgeConsentRequired, ClinicalBoundaryViolation
+from services.event_log import (
+    device_event_count,
+    latest_clinical,
+    latest_degradation,
+    latest_device_event,
+    record_device_event,
+)
+from services.exceptions import (
+    AgeConsentRequired,
+    ClinicalBoundaryViolation,
+    DeviceNotPairedError,
+    FirmwareApplyError,
+    FirmwareDescriptorError,
+    PairingError,
+)
+from services.firmware_update import FirmwareManager, load_firmware_descriptor
 from services.memory_export import MemoryExporter
 from services.persona import DEFAULT_PERSONA, PersonaNotFoundError, PersonaRegistry
 from services.policy_version import PolicyVersion
@@ -67,6 +85,16 @@ ENDPOINTS = [
     "/device/commands",
     "/device/commands/pending",
     "/device/commands/ack",
+    "/device/commands/nack",
+    "/device/pair",
+    "/device/pair/confirm",
+    "/device/unpair",
+    "/device/trust",
+    "/device/firmware/status",
+    "/device/firmware/check",
+    "/device/firmware/stage",
+    "/device/firmware/apply",
+    "/device/firmware/rollback",
 ]
 
 
@@ -79,9 +107,18 @@ DEFAULT_STATE: dict[str, Any] = {
     "fullHistory": [],
     "reminders": [],
     "deviceEvents": [],
+    "deviceCommEvents": [],
     "deviceCommands": [],
     "deviceCommandAcks": [],
     "deviceCommandDrops": [],
+    "firmwareState": {
+        "current_version": "0.0.0",
+        "previous_version": None,
+        "applied_version": None,
+        "stage": "idle",
+        "last_error": None,
+        "rollback_available": False,
+    },
     "deviceCapabilities": {
         "prototype-device": {
             "device_id": "prototype-device",
@@ -372,7 +409,14 @@ def drop_undeliverable_device_commands(state: dict[str, Any]) -> list[dict[str, 
         if expires_at is not None and expires_at <= now:
             reason = "expired"
         elif command.get("attempt_count", 0) >= command.get("max_attempts", DEFAULT_MAX_ATTEMPTS):
+            # Retry budget exhausted: stop replaying (independent of delivery).
             reason = "max_attempts_exceeded"
+        elif command.get("last_delivered_at") is not None:
+            # Delivered but never acked: if it sits past the ack-timeout
+            # window it is a connection/device-ack failure, not a retry.
+            last = parse_utc_datetime(command.get("last_delivered_at"))
+            if last is not None and (now - last).total_seconds() * 1000 > ack_timeout_ms():
+                reason = "ack_timeout"
 
         if reason:
             command_id = str(command.get("command_id", "")).strip()
@@ -386,6 +430,14 @@ def drop_undeliverable_device_commands(state: dict[str, Any]) -> list[dict[str, 
                     "reason": reason,
                 }
             )
+            # Curated device-communication events for /diagnostics visibility.
+            if reason in ("expired", "ack_timeout"):
+                record_device_event(
+                    state,
+                    f"command.{reason}",
+                    reason=reason,
+                    device_id=command.get("device_id"),
+                )
             continue
         active.append(command)
 
@@ -525,6 +577,224 @@ def ack_device_commands(state: dict[str, Any], body: dict[str, Any]) -> tuple[in
     }
 
 
+# --------------------------------------------------------------------------- #
+# Stage 3: device pairing + trust ledger
+# --------------------------------------------------------------------------- #
+def require_device_paired(device_id: str) -> None:
+    """Raise :class:`DeviceNotPairedError` if ``device_id`` is not paired.
+
+    The device trust ledger is the single source of truth. Pairing endpoints
+    themselves are NOT gated (chicken-and-egg), nor is the capability
+    handshake ``device.capabilities`` or the control loop's ``loop.state_changed``
+    (control class) -- those are exempt from the 403 gate.
+    """
+    ledger = DeviceTrustLedger.get_default()
+    if not ledger.is_device_paired(device_id):
+        raise DeviceNotPairedError(device_id=device_id)
+
+
+def handle_device_pair(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    device_id = str(body.get("device_id", "prototype-device")).strip() or "prototype-device"
+    token = secrets.token_hex(16)
+    ledger = DeviceTrustLedger.get_default()
+    ledger.issue_pairing(device_id, hash_token(token))
+    return 200, {
+        "schema_version": "device.pair.v1",
+        "device_id": device_id,
+        "pairing_token": token,
+        "expires_in_ms": _pair_token_ttl_ms(),
+    }
+
+
+def handle_device_pair_confirm(
+    state: dict[str, Any],
+    body: dict[str, Any],
+) -> tuple[int, dict[str, Any]]:
+    device_id = str(body.get("device_id", "prototype-device")).strip() or "prototype-device"
+    token = str(body.get("token", "")).strip()
+    if not token:
+        return 400, {"error": "pairing_token_invalid", "message": "token is required"}
+    ledger = DeviceTrustLedger.get_default()
+    try:
+        record = ledger.confirm_pairing(device_id, token)
+    except PairingError as exc:
+        # Never mark the device as paired on a failed confirmation; record
+        # a curated device-communication event (no token leakage).
+        record_device_event(state, "pairing_failed", reason=exc.reason, device_id=device_id)
+        return 400, {"error": "pairing_token_invalid", "message": exc.message}
+    return 200, {
+        "schema_version": "device.pair.confirm.v1",
+        "paired": True,
+        "device_id": device_id,
+        "paired_at": record.paired_at,
+    }
+
+
+def handle_device_unpair(
+    state: dict[str, Any],
+    body: dict[str, Any],
+) -> tuple[int, dict[str, Any]]:
+    device_id = str(body.get("device_id", "prototype-device")).strip() or "prototype-device"
+    ledger = DeviceTrustLedger.get_default()
+    ledger.unpair(device_id)
+    save_state(state)
+    return 200, {
+        "schema_version": "device.unpair.v1",
+        "unpaired": True,
+        "device_id": device_id,
+    }
+
+
+def handle_device_trust() -> tuple[int, dict[str, Any]]:
+    ledger = DeviceTrustLedger.get_default()
+    return 200, ledger.trust_summary()
+
+
+def _pair_token_ttl_ms() -> int:
+    raw = os.environ.get("AI_COMPANION_DEVICE_PAIR_TOKEN_TTL_MS")
+    if raw is None or str(raw).strip() == "":
+        return 300000
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return 300000
+    return value if value > 0 else 300000
+
+
+# --------------------------------------------------------------------------- #
+# Stage 3: firmware upgrade path
+# --------------------------------------------------------------------------- #
+def handle_firmware_status(
+    state: dict[str, Any],
+    device_id: str,
+) -> tuple[int, dict[str, Any]]:
+    require_device_paired(device_id)
+    manager = FirmwareManager.from_state(state)
+    return 200, {
+        "schema_version": "device.firmware.status.v1",
+        "device_id": device_id,
+        "firmware_state": manager.snapshot(),
+    }
+
+
+def handle_firmware_check(
+    state: dict[str, Any],
+    device_id: str,
+) -> tuple[int, dict[str, Any]]:
+    require_device_paired(device_id)
+    try:
+        descriptor = load_firmware_descriptor(os.environ)
+    except FirmwareDescriptorError as exc:
+        return 400, {"error": "firmware_descriptor_invalid", "message": exc.message}
+    manager = FirmwareManager.from_state(state)
+    result = manager.check_version(descriptor)
+    return 200, {
+        "schema_version": "device.firmware.check.v1",
+        "device_id": device_id,
+        "needs_upgrade": result["needs_upgrade"],
+        "current": result["current"],
+        "target": result["target"],
+        "checksum": result["checksum"],
+    }
+
+
+def handle_firmware_stage(
+    state: dict[str, Any],
+    device_id: str,
+) -> tuple[int, dict[str, Any]]:
+    require_device_paired(device_id)
+    try:
+        descriptor = load_firmware_descriptor(os.environ)
+    except FirmwareDescriptorError as exc:
+        return 400, {"error": "firmware_descriptor_invalid", "message": exc.message}
+    manager = FirmwareManager.from_state(state)
+    manager.stage(descriptor)
+    manager.persist(state)
+    save_state(state)
+    return 200, {
+        "schema_version": "device.firmware.stage.v1",
+        "device_id": device_id,
+        "firmware_state": manager.snapshot(),
+    }
+
+
+def handle_firmware_apply(
+    state: dict[str, Any],
+    device_id: str,
+) -> tuple[int, dict[str, Any]]:
+    require_device_paired(device_id)
+    try:
+        descriptor = load_firmware_descriptor(os.environ)
+    except FirmwareDescriptorError as exc:
+        return 400, {"error": "firmware_descriptor_invalid", "message": exc.message}
+    manager = FirmwareManager.from_state(state)
+    try:
+        manager.apply(descriptor)
+    except FirmwareApplyError as exc:
+        # Explicit failure: device is NOT reported as successfully upgraded.
+        record_device_event(state, "firmware_failed", reason=str(exc.reason), device_id=device_id)
+        save_state(state)
+        return 409, {"error": "firmware_apply_failed", "message": exc.message}
+    manager.persist(state)
+    save_state(state)
+    return 200, {
+        "schema_version": "device.firmware.apply.v1",
+        "device_id": device_id,
+        "firmware_state": manager.snapshot(),
+    }
+
+
+def handle_firmware_rollback(
+    state: dict[str, Any],
+    device_id: str,
+) -> tuple[int, dict[str, Any]]:
+    require_device_paired(device_id)
+    manager = FirmwareManager.from_state(state)
+    manager.rollback_to()
+    manager.persist(state)
+    save_state(state)
+    return 200, {
+        "schema_version": "device.firmware.rollback.v1",
+        "device_id": device_id,
+        "rolled_back_to": manager.snapshot()["current_version"],
+        "firmware_state": manager.snapshot(),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Stage 3: device-communication event derivation
+# --------------------------------------------------------------------------- #
+def _is_command_class_event(event_type: str) -> bool:
+    """True for adapter command-execution events that require a paired device."""
+    return event_type.endswith(".command_executed") or event_type.endswith(".command_failed")
+
+
+def _record_loop_state_event(state: dict[str, Any], event: dict[str, Any]) -> None:
+    """Derive a curated device-communication event from ``loop.state_changed``.
+
+    - ``RECONNECTING`` -> ``transport_downgrade`` (link loss)
+    - ``STOPPED`` with an exhausted-reconnect reason -> ``reconnect_exhausted``
+
+    Never records tokens or secrets; only kind + reason + time + device_id.
+    """
+    detail = event.get("detail")
+    if not isinstance(detail, str) or not detail.strip():
+        return
+    try:
+        parsed = json.loads(detail)
+    except (json.JSONDecodeError, ValueError):
+        return
+    if not isinstance(parsed, dict):
+        return
+    loop_state = parsed.get("state")
+    inner_detail = str(parsed.get("detail", ""))
+    device_id = event.get("device_id")
+    if loop_state == "RECONNECTING":
+        record_device_event(state, "transport_downgrade", reason=inner_detail, device_id=device_id)
+    elif loop_state == "STOPPED" and "max_reconnect" in inner_detail:
+        record_device_event(state, "reconnect_exhausted", reason=inner_detail, device_id=device_id)
+
+
 def provider_setting(name: str, default: str = "mock") -> str:
     return os.environ.get(name, default).strip().lower() or default
 
@@ -587,7 +857,7 @@ def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
             "summary_memory": len(state.get("summaryMemory", [])),
             "full_history": len(state.get("fullHistory", [])),
             "reminders": len(state.get("reminders", [])),
-            "device_events": len(state.get("deviceEvents", [])),
+            "device_events": device_event_count(state),
             "pending_device_commands": len(state.get("deviceCommands", [])),
             "device_command_acks": len(state.get("deviceCommandAcks", [])),
             "device_command_drops": len(state.get("deviceCommandDrops", [])),
@@ -612,6 +882,10 @@ def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
         "clinical_intercepts": {
             "last_event": latest_clinical(state),
             "count": len(state.get("clinicalIntercepts", [])) if isinstance(state.get("clinicalIntercepts"), list) else 0,
+        },
+        "device_events": {
+            "last_event": latest_device_event(state),
+            "count": device_event_count(state),
         },
         "consents_summary": ConsentLedger.get_default().summary(),
         "endpoints": ENDPOINTS,
@@ -704,6 +978,13 @@ def build_policy(state: dict[str, Any]) -> dict[str, Any]:
             "medical_treatment": {
                 "status": "blocked",
                 "boundary": "must not provide treatment or emergency medical direction",
+            },
+            "device_communication": {
+                "adapter_selected": build_device_adapter_status()["adapter"]["selected"],
+                "transport": build_device_adapter_status()["adapter"].get("transport"),
+                "wifi_http": "supported",
+                "bluetooth": "planned_stub",
+                "serial": "planned_stub",
             },
         },
         "providers": {
@@ -809,6 +1090,22 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/device/commands":
             json_response(self, {"items": state.get("deviceCommands", [])})
+            return
+
+        if parsed.path == "/device/trust":
+            status, response = handle_device_trust()
+            json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/device/firmware/status":
+            query = parse_qs(parsed.query)
+            device_id = str(query.get("device_id", ["prototype-device"])[0]).strip() or "prototype-device"
+            try:
+                status, response = handle_firmware_status(state, device_id)
+            except DeviceNotPairedError as exc:
+                json_response(self, {"error": "device_not_paired", "device_id": exc.device_id}, status=403)
+                return
+            json_response(self, response, status=status)
             return
 
         super().do_GET()
@@ -1008,13 +1305,26 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/device/events":
             event_type = str(body.get("type", "unknown")).strip() or "unknown"
+            device_id = str(body.get("device_id", "")).strip()
+            if device_id and _is_command_class_event(event_type):
+                # Command-execution events require a paired device; the
+                # capability handshake (device.capabilities) and the control
+                # loop (loop.state_changed) remain exempt from the gate.
+                try:
+                    require_device_paired(device_id)
+                except DeviceNotPairedError as exc:
+                    json_response(
+                        self,
+                        {"error": "device_not_paired", "device_id": exc.device_id},
+                        status=403,
+                    )
+                    return
             event = {
                 "time": utc_now(),
                 "type": event_type,
                 "detail": str(body.get("detail", "")),
             }
             device_capabilities = None
-            device_id = str(body.get("device_id", "")).strip()
             if device_id:
                 event["device_id"] = device_id
             if event_type == "device.capabilities":
@@ -1038,6 +1348,10 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                     reported_at=event["time"],
                 )
             state["deviceEvents"] = [event, *state.get("deviceEvents", [])][:100]
+            if event_type == "loop.state_changed":
+                # Derive curated device-communication events
+                # (reconnect_exhausted / transport_downgrade).
+                _record_loop_state_event(state, event)
             save_state(state)
             payload = {"item": event, "items": state["deviceEvents"]}
             if device_capabilities is not None:
@@ -1052,11 +1366,89 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
             json_response(self, response, status=status)
             return
 
+        if parsed.path == "/device/pair":
+            status, response = handle_device_pair(body)
+            if status == 200:
+                save_state(state)
+            json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/device/pair/confirm":
+            status, response = handle_device_pair_confirm(state, body)
+            if status == 200:
+                save_state(state)
+            json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/device/unpair":
+            status, response = handle_device_unpair(state, body)
+            json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/device/commands/nack":
+            device_id = str(body.get("device_id", "prototype-device")).strip() or "prototype-device"
+            try:
+                require_device_paired(device_id)
+            except DeviceNotPairedError as exc:
+                json_response(self, {"error": "device_not_paired", "device_id": exc.device_id}, status=403)
+                return
+            status, response = nack_device_commands(state, body)
+            if status == 200:
+                save_state(state)
+            json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/device/firmware/check":
+            device_id = str(body.get("device_id", "prototype-device")).strip() or "prototype-device"
+            try:
+                status, response = handle_firmware_check(state, device_id)
+            except DeviceNotPairedError as exc:
+                json_response(self, {"error": "device_not_paired", "device_id": exc.device_id}, status=403)
+                return
+            json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/device/firmware/stage":
+            device_id = str(body.get("device_id", "prototype-device")).strip() or "prototype-device"
+            try:
+                status, response = handle_firmware_stage(state, device_id)
+            except DeviceNotPairedError as exc:
+                json_response(self, {"error": "device_not_paired", "device_id": exc.device_id}, status=403)
+                return
+            json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/device/firmware/apply":
+            device_id = str(body.get("device_id", "prototype-device")).strip() or "prototype-device"
+            try:
+                status, response = handle_firmware_apply(state, device_id)
+            except DeviceNotPairedError as exc:
+                json_response(self, {"error": "device_not_paired", "device_id": exc.device_id}, status=403)
+                return
+            json_response(self, response, status=status)
+            return
+
+        if parsed.path == "/device/firmware/rollback":
+            device_id = str(body.get("device_id", "prototype-device")).strip() or "prototype-device"
+            try:
+                status, response = handle_firmware_rollback(state, device_id)
+            except DeviceNotPairedError as exc:
+                json_response(self, {"error": "device_not_paired", "device_id": exc.device_id}, status=403)
+                return
+            json_response(self, response, status=status)
+            return
+
         if parsed.path == "/device/commands":
             command_type = str(body.get("type", "")).strip()
             payload = body.get("payload", {})
             if not command_type:
                 json_response(self, {"error": "type is required"}, status=400)
+                return
+            device_id = str(body.get("device_id", "prototype-device")).strip() or "prototype-device"
+            try:
+                require_device_paired(device_id)
+            except DeviceNotPairedError as exc:
+                json_response(self, {"error": "device_not_paired", "device_id": exc.device_id}, status=403)
                 return
             try:
                 validated = validate_device_command({"type": command_type, "payload": payload})

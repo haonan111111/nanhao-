@@ -18,6 +18,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
 from server import PrototypeHandler, STATE_FILE, load_state  # noqa: E402
+from services.device_pairing import DeviceTrustLedger  # noqa: E402
 
 
 class VanishingStateFile:
@@ -49,6 +50,7 @@ class DiagnosticsApiTests(unittest.TestCase):
     def tearDown(self) -> None:
         if STATE_FILE.exists():
             STATE_FILE.unlink()
+        DeviceTrustLedger.clear_default()
 
     def request_json(
         self,
@@ -72,7 +74,24 @@ class DiagnosticsApiTests(unittest.TestCase):
         except HTTPError as exc:
             return exc.code, json.loads(exc.read().decode("utf-8"))
 
+    def _pair(self, device_id: str) -> None:
+        status, data = self.request_json(
+            "/device/pair",
+            method="POST",
+            payload={"device_id": device_id},
+        )
+        self.assertEqual(200, status)
+        token = data["pairing_token"]
+        status, data = self.request_json(
+            "/device/pair/confirm",
+            method="POST",
+            payload={"device_id": device_id, "token": token},
+        )
+        self.assertEqual(200, status)
+
     def test_diagnostics_reports_providers_counts_and_endpoints(self) -> None:
+        # Device commands now require a paired device (403 gate).
+        self._pair("prototype-device")
         command_status, _ = self.request_json(
             "/device/commands",
             method="POST",
@@ -86,8 +105,20 @@ class DiagnosticsApiTests(unittest.TestCase):
             method="POST",
             payload={"type": "device.connected", "detail": "ready"},
         )
+        # A loop.state_changed event derives a curated device-communication
+        # event (transport_downgrade) so /diagnostics can disclose the latest.
+        loop_status, _ = self.request_json(
+            "/device/events",
+            method="POST",
+            payload={
+                "type": "loop.state_changed",
+                "device_id": "prototype-device",
+                "detail": json.dumps({"state": "RECONNECTING", "detail": "link lost"}),
+            },
+        )
         self.assertEqual(200, command_status)
         self.assertEqual(200, event_status)
+        self.assertEqual(200, loop_status)
 
         status, data = self.request_json("/diagnostics")
 
@@ -103,6 +134,9 @@ class DiagnosticsApiTests(unittest.TestCase):
         self.assertFalse(data["state"]["full_history_enabled"])
         self.assertIn("/session/voice-message", data["endpoints"])
         self.assertIn("/device/commands/pending", data["endpoints"])
+        self.assertIn("/device/commands/nack", data["endpoints"])
+        self.assertIn("/device/pair", data["endpoints"])
+        self.assertIn("/device/firmware/status", data["endpoints"])
         self.assertIn("/diagnostics", data["endpoints"])
 
     def test_load_state_handles_file_removed_between_exists_and_read(self) -> None:

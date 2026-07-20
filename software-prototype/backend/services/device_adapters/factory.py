@@ -6,8 +6,10 @@ from __future__ import annotations
 import os
 
 from services.device_adapters.base import DeviceAdapter
+from services.device_adapters.bluetooth import BluetoothStubAdapter
 from services.device_adapters.http import DEFAULT_COMMAND_PATH, HttpDeviceAdapter
 from services.device_adapters.mock import MockDeviceAdapter
+from services.device_adapters.serial import SerialStubAdapter
 
 
 class DeviceAdapterConfigError(ValueError):
@@ -17,7 +19,7 @@ class DeviceAdapterConfigError(ValueError):
         super().__init__(message or f"unsupported device adapter: {adapter_name}")
 
 
-SUPPORTED_ADAPTERS = ["http", "mock"]
+SUPPORTED_ADAPTERS = ["http", "mock", "bluetooth", "serial"]
 
 
 def adapter_setting(name: str | None = None) -> str:
@@ -44,6 +46,10 @@ def get_device_adapter(name: str | None = None) -> DeviceAdapter:
             token=os.environ.get("AI_COMPANION_DEVICE_HTTP_TOKEN"),
             timeout_seconds=timeout_seconds,
         )
+    if selected == "bluetooth":
+        return BluetoothStubAdapter()
+    if selected == "serial":
+        return SerialStubAdapter()
     raise DeviceAdapterConfigError(selected, SUPPORTED_ADAPTERS)
 
 

@@ -33,7 +33,7 @@ from tools.device_control_loop import (  # noqa: E402
     LoopState,
     is_connection_error,
 )
-from services.device_adapters.base import DeviceExecutionResult  # noqa: E402
+from services.device_adapters.base import DeviceExecutionResult, DeviceTransportError  # noqa: E402
 
 
 def make_command(command_id: str, command_type: str = "avatar_state") -> dict:
@@ -138,6 +138,43 @@ class RaisingAdapter:
 
     def execute(self, command: dict) -> DeviceExecutionResult:
         raise RuntimeError("adapter blew up while executing command")
+
+
+class RecoveringTransportAdapter:
+    """Adapter that raises ``DeviceTransportError`` (boundary/transport drop) for
+    the first ``fail_times`` calls, then executes normally.
+
+    Mirrors a bluetooth/serial stub that momentarily loses its transport but
+    recovers. The error is a *connection* error, so the loop must enter
+    ``RECONNECTING`` + backoff and, once the transport recovers, resume and
+    execute the command — never silently downgrade or fake a live link.
+    """
+
+    name = "recovering_transport"
+
+    def __init__(self, *, fail_times: int = 2) -> None:
+        self.fail_times = fail_times
+        self.attempts = 0
+        self.executed_commands: list[str] = []
+
+    def capabilities(self) -> list[str]:
+        return ["avatar_state", "audio_tts", "reminder_sync"]
+
+    def execute(self, command: dict) -> DeviceExecutionResult:
+        command_id = str(command.get("command_id", "")).strip()
+        if self.attempts < self.fail_times:
+            self.attempts += 1
+            raise DeviceTransportError(
+                f"{self.name} transport dropped during execute (attempt {self.attempts})"
+            )
+        self.executed_commands.append(command_id)
+        return DeviceExecutionResult(
+            command_id=command_id,
+            success=True,
+            should_ack=True,
+            event_type="recovering.command_executed",
+            detail=f"{command_id} executed after transport recovered",
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -418,6 +455,37 @@ class ControlLoopTests(unittest.TestCase):
         self.assertEqual(30000, bc.current_delay_ms())
         self.assertTrue(bc.has_exceeded())
 
+    # -- Stage 3: DeviceTransportError injection (adapter/boundary drop) -- #
+    def test_device_transport_error_classified_as_connection_error(self) -> None:
+        # A transport/boundary drop must be treated as a connection error so the
+        # loop enters RECONNECTING + backoff. A non-connection fault must not.
+        self.assertTrue(is_connection_error(DeviceTransportError("transport dropped")))
+        self.assertTrue(is_connection_error(urllib.error.URLError("x")))
+        self.assertFalse(is_connection_error(RuntimeError("x")))
+
+    def test_device_transport_error_enters_reconnecting_then_recovers(self) -> None:
+        # An adapter that drops its transport transiently must drive RECONNECTING,
+        # then — once the transport recovers — resume POLLING and execute the
+        # command. The loop must never silently downgrade or fake a live link.
+        client = FakeDeviceClient([make_command("c1")])
+        adapter = RecoveringTransportAdapter(fail_times=2)
+        config = LoopConfig(poll_interval_ms=1, max_cycles=3, limit=20)
+        backoff = BackoffController(base_ms=1, max_ms=4, max_attempts=10)
+        loop = DeviceControlLoop(client, adapter, config=config, backoff=backoff, sleep=no_sleep)
+        report = loop.run()
+
+        events = state_changed_events(client)
+        states = [ev["state"] for ev in events]
+        self.assertIn("RECONNECTING", states)
+        first_reconnect = states.index("RECONNECTING")
+        # A POLLING and STOPPED must appear *after* the first RECONNECTING.
+        self.assertIn("POLLING", states[first_reconnect + 1 :])
+        self.assertIn("STOPPED", states[first_reconnect + 1 :])
+        self.assertEqual("max_cycles", report.stopped_reason)
+        self.assertGreaterEqual(report.reconnects, 1)
+        # After the transport recovers, the command is actually executed (not
+        # merely dropped or faked as connected).
+        self.assertEqual(["c1"], adapter.executed_commands)
 
 if __name__ == "__main__":
     unittest.main()

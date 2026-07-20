@@ -336,7 +336,8 @@ values.
     "is_mock": false,
     "required_config": ["AI_COMPANION_DEVICE_HTTP_BASE_URL"],
     "missing_config": ["AI_COMPANION_DEVICE_HTTP_BASE_URL"],
-    "supported_adapters": ["http", "mock"],
+    "transport": "wifi",
+    "supported_adapters": ["bluetooth", "http", "mock", "serial"],
     "message": "Real device adapter is selected but required configuration is missing."
   },
   "blocking": [
@@ -354,7 +355,13 @@ Rules:
 
 - `mock` is ready for local protocol testing only.
 - `http` is `not_ready` until `AI_COMPANION_DEVICE_HTTP_BASE_URL` is present.
+- `bluetooth` and `serial` are disclosed **stubs**, not real hardware; they
+  simulate a device boundary and raise `DeviceTransportError` when
+  `AI_COMPANION_DEVICE_SIMULATE_TRANSPORT_DROP=true`. Their `is_mock` is
+  `true` and `transport` is `ble` / `serial` respectively.
 - Unsupported adapter names return `unsupported`.
+- `transport` is resolved from `ADAPTER_SPECS` and is `null` for in-memory
+  mock, `"wifi"` for http, `"ble"` for bluetooth, `"serial"` for serial.
 - This endpoint does not execute device commands and must not leak token values.
 - Use `backend/tools/device_adapter_probe.py` for explicit execution probing.
 
@@ -870,8 +877,9 @@ The loop reuses `run_once`, so acknowledgement follows the existing rule exactly
 ### Reconnect & backoff
 
 When `get_pending` / `post_event` / `ack` raises a connection error
-(`urllib.error.URLError`, `OSError`, or `TimeoutError`), the loop enters
-`RECONNECTING` and:
+(`urllib.error.URLError`, `OSError`, or `TimeoutError`), **or a device adapter
+raises `DeviceTransportError`** (e.g. a BLE/serial stub losing its transport),
+the loop enters `RECONNECTING` and:
 
 - computes the next wait as `delay_ms = min(base_ms * factor ** attempts, max_ms)`
   with `factor = 2`;
@@ -1097,6 +1105,16 @@ re-consent.
     "providers": [
       { "kind": "llm", "name": "mock", "vendor": null, "version": null, "is_mock": true, "disclosure_complete": true, "can_claim_real_ai": false }
     ]
+  },
+  "capabilities": {
+    "reminders": { "status": "prototype_allowed" },
+    "device_communication": {
+      "adapter_selected": "mock",
+      "transport": null,
+      "wifi_http": "supported",
+      "bluetooth": "planned_stub",
+      "serial": "planned_stub"
+    }
   }
 }
 ```
@@ -1105,6 +1123,12 @@ Disclosure completeness: a real provider (`is_mock=false`) that is `ready` but
 missing `vendor` / `version` is `disclosure_complete: false` and cannot claim
 real AI (`can_claim_real_ai: false`). The flat `providers` map is preserved for
 backward compatibility.
+
+`device_communication` is an additive Stage 3 capability block that discloses
+the selected device adapter and its transport. `transport` is `null` for
+in-memory mock, `"wifi"` for the HTTP adapter, `"ble"` for the bluetooth stub,
+and `"serial"` for the serial stub. Unknown/unsupported adapters still appear in
+`capabilities` with their `transport` resolved from `build_device_adapter_status()`.
 
 ### GET /diagnostics — additions
 
@@ -1122,12 +1146,22 @@ backward compatibility.
     "policy_version": "1.0.0",
     "record_count": 0,
     "scopes": { "adult_opt_in": { "granted": false, "active": false, "policy_version": "1.0.0" }, "...": "..." }
+  },
+  "device_events": {
+    "last_event": { "time": "...", "kind": "command.nack", "device_id": "prototype-device", "reason": "nack" },
+    "count": 1
   }
 }
 ```
 
 Both `provider_degradation` and `clinical_intercepts` are ring buffers (most
 recent 10) persisted inside `state.json`; `-1` is surfaced as `last_event`.
+
+`device_events` is a new Stage 3 ring buffer (`state.deviceCommEvents`, most
+recent 10) capturing device-communication events such as `command.nack`,
+`command.ack_timeout`, `command.expired`, and derived `loop.state_changed`
+observations (`transport_downgrade`, `reconnect_exhausted`). `counts.device_events`
+points at this buffer's length.
 
 ### Config keys
 
@@ -1138,4 +1172,304 @@ recent 10) persisted inside `state.json`; `-1` is surfaced as `last_event`.
 | `AI_COMPANION_CLINICAL_GUARD_ENABLED` | `true` | clinical boundary guard on/off |
 | `AI_COMPANION_DOUBAO_VENDOR` | `Volcengine Doubao` | real LLM vendor disclosure; empty → incomplete disclosure |
 | `AI_COMPANION_DOUBAO_MODEL` | (none) | real LLM version disclosure |
+
+## Sellable Stage 3 — Device Communication (new)
+
+Stage 3 adds device trust/pairing, command nack, firmware OTA, and
+device-communication observability on top of the Stage 1 policy/risk baseline.
+Zero new third-party dependencies (Python 3.12 stdlib only). Every boundary
+failure is an explicit error — there is **no silent downgrade**.
+
+### New error codes
+
+| HTTP | `error` | Trigger |
+| --- | --- | --- |
+| `403` | `device_not_paired` | a command-class or device-communication endpoint is called for a `device_id` that is not in the trust ledger |
+| `400` | `pairing_token_invalid` | `/device/pair/confirm` is called with no token, or a wrong/expired token |
+| `400` | `firmware_descriptor_invalid` | `/device/firmware/*` is called with no descriptor source, a URL without `AI_COMPANION_FIRMWARE_ALLOW_NETWORK=true`, a missing file, or a structurally invalid descriptor |
+| `409` | `firmware_apply_failed` | `/device/firmware/apply` is called when the device is not in the `staged` state, or the apply step raises |
+
+Preserved (unchanged) error codes: `422 clinical_boundary_violation`,
+`403 age_consent_required`, `400 unknown_persona`, `400 unsupported_adapter`,
+`400 device_command_invalid`, `409 device_command_id_conflict`, and `503` for
+provider/runtime failures.
+
+### Config keys (Stage 3)
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `AI_COMPANION_DEVICE_PAIR_TOKEN_TTL_MS` | `300000` (5 min) | pairing-token validity window |
+| `AI_COMPANION_DEVICE_SIMULATE_TRANSPORT_DROP` | `false` | when `true`, BLE/serial stubs raise `DeviceTransportError` to exercise the reconnect path |
+| `AI_COMPANION_FIRMWARE_DESCRIPTOR_URL` | (none) | remote firmware descriptor URL (requires `AI_COMPANION_FIRMWARE_ALLOW_NETWORK=true`) |
+| `AI_COMPANION_FIRMWARE_DESCRIPTOR_FILE` | (none) | local firmware descriptor JSON file path |
+| `AI_COMPANION_FIRMWARE_ALLOW_NETWORK` | `false` | must be `true` for a URL descriptor; otherwise URL sources are rejected with `firmware_descriptor_invalid` |
+| `AI_COMPANION_DEVICE_ACK_TIMEOUT_MS` | `30000` | command ack deadline; exceeded → dropped with reason `ack_timeout` |
+| `AI_COMPANION_DEVICE_RECONNECT_BASE_MS` | `1000` | control-loop backoff base |
+| `AI_COMPANION_DEVICE_RECONNECT_MAX_MS` | `30000` | control-loop backoff ceiling |
+| `AI_COMPANION_DEVICE_RECONNECT_MAX_ATTEMPTS` | `10` | max reconnect probes before `STOPPED` |
+
+### Device pairing
+
+Pairing is an explicit two-step handshake. The trust ledger
+(`runtime-data/device_trust.json`, append-only, schema `device_trust.v1`) is the
+single source of truth; it stores only `device_id`, a `sha256` **token hash**
+(never the plaintext token), `paired_at`, and a revocation flag — minimal
+memory, no PII.
+
+#### POST /device/pair
+
+Request:
+```json
+{ "device_id": "prototype-device" }
+```
+
+Response (`200`):
+```json
+{
+  "schema_version": "device.pair.v1",
+  "device_id": "prototype-device",
+  "pairing_token": "<random hex, shown once>",
+  "expires_in_ms": 300000
+}
+```
+
+The plaintext token is returned **only** by this call; the server immediately
+hashes it (`hashlib.sha256`) and never persists the plaintext.
+
+#### POST /device/pair/confirm
+
+Request:
+```json
+{ "device_id": "prototype-device", "token": "<token from /device/pair>" }
+```
+
+Response (`200` on success):
+```json
+{ "schema_version": "device.pair.confirm.v1", "paired": true, "device_id": "prototype-device", "paired_at": "..." }
+```
+- Missing token → `400 pairing_token_invalid`.
+- Wrong token → `400 pairing_token_invalid` (reason `token_mismatch`); the
+  device is **not** marked paired.
+- Expired token (past `expires_in_ms`) → `400 pairing_token_invalid`
+  (reason `token_expired`).
+- No pending pairing → `400 pairing_token_invalid` (reason
+  `no_pending_pairing`).
+
+#### POST /device/unpair
+
+Request:
+```json
+{ "device_id": "prototype-device" }
+```
+
+Response (`200`):
+```json
+{ "schema_version": "device.unpair.v1", "unpaired": true, "device_id": "prototype-device" }
+```
+This appends a `revoked` record; history is never rewritten.
+
+#### GET /device/trust
+
+Returns a non-PII trust summary (`200`):
+```json
+{
+  "schema_version": "device.trust.v1",
+  "record_count": 2,
+  "paired_devices": [
+    { "device_id": "prototype-device", "paired_at": "..." }
+  ]
+}
+```
+The token hash is **never** present in this response.
+
+### Device pairing gate (403)
+
+Command-class and device-communication endpoints require a paired device. The
+gate raises `DeviceNotPairedError` → `403 device_not_paired` when
+`is_device_paired(device_id)` is false. Gated endpoints:
+
+- `POST /device/commands` (queues a command for a device)
+- `POST /device/commands/nack` (reports a device-side command failure)
+- `POST /device/events` when `type` is a command-class event
+  (ends with `.command_executed` or `.command_failed`)
+- `GET /device/firmware/status`, `POST /device/firmware/check`,
+  `POST /device/firmware/stage`, `POST /device/firmware/apply`,
+  `POST /device/firmware/rollback`
+
+Exempt (no gate): the pairing handshake itself
+(`/device/pair`, `/device/pair/confirm`, `/device/unpair`, `/device/trust`),
+the `device.capabilities` handshake, and the control loop's `loop.state_changed`
+reporting (control class).
+
+### Device command nack
+
+#### POST /device/commands/nack
+
+A device reports an unrecoverable, locally-failed command so it is removed from
+the pending queue (no replay) and recorded as a device-communication event.
+
+Request:
+```json
+{ "device_id": "prototype-device", "command_ids": ["msg-1-cmd-1"] }
+```
+
+Response (`200`):
+```json
+{
+  "schema_version": "device.commands.nack.v1",
+  "nacked": ["msg-1-cmd-1"],
+  "missing": [],
+  "rejected": [],
+  "pending_count": 0,
+  "nack": {
+    "time": "...",
+    "device_id": "prototype-device",
+    "command_ids": ["msg-1-cmd-1"],
+    "missing": [],
+    "rejected": []
+  }
+}
+```
+Nacked commands leave the pending queue and emit a `command.nack`
+`deviceCommEvents` entry. Missing IDs are reported in `missing`; IDs belonging
+to another device appear in `rejected` with reason `device_mismatch` and remain
+pending.
+
+### Firmware OTA
+
+The firmware path is a state machine persisted in `state.firmwareState`:
+`idle → staged → applied → (rollback) → idle`. A descriptor is config-driven
+and carries **no binary and no secret** — only `target_version`, `checksum`,
+and `steps`.
+
+#### Firmware descriptor schema
+
+```json
+{
+  "target_version": "1.2.0",
+  "checksum": "abc123",
+  "steps": ["download", "verify", "reboot"]
+}
+```
+Load sources (all require config; network is off by default):
+- `AI_COMPANION_FIRMWARE_DESCRIPTOR_URL` — needs
+  `AI_COMPANION_FIRMWARE_ALLOW_NETWORK=true`, else
+  `400 firmware_descriptor_invalid` (reason `network_disabled`).
+- `AI_COMPANION_FIRMWARE_DESCRIPTOR_FILE` — local file.
+- Neither configured → `400 firmware_descriptor_invalid` (reason
+  `no_source`).
+
+#### GET /device/firmware/status
+
+Response (`200`):
+```json
+{
+  "schema_version": "device.firmware.status.v1",
+  "device_id": "prototype-device",
+  "firmware_state": {
+    "current_version": "0.0.0",
+    "previous_version": null,
+    "applied_version": null,
+    "stage": "idle",
+    "last_error": null,
+    "rollback_available": false
+  }
+}
+```
+
+#### POST /device/firmware/check
+
+Returns whether an upgrade is pending:
+```json
+{
+  "schema_version": "device.firmware.check.v1",
+  "device_id": "prototype-device",
+  "needs_upgrade": true,
+  "current": "0.0.0",
+  "target": "1.2.0",
+  "checksum": "abc123"
+}
+```
+
+#### POST /device/firmware/stage
+
+Moves `idle → staged` (records `previous_version`, clears `applied_version`).
+Returns `200` with the updated `firmware_state`.
+
+#### POST /device/firmware/apply
+
+Applies the staged descriptor: `staged → applied`, sets `applied_version`,
+enables `rollback_available`. Returns `200` with the updated state. **If the
+device is not in `staged` state**, returns `409 firmware_apply_failed`
+(reason `not_staged`) — the device is **not** reported as upgraded and a
+`firmware_failed` `deviceCommEvents` entry is recorded. A descriptor load
+failure returns `400 firmware_descriptor_invalid`.
+
+#### POST /device/firmware/rollback
+
+Reverts to `previous_version` and returns `idle` (only if
+`rollback_available`). Returns `200` with `rolled_back_to`.
+
+### Device observability (`/diagnostics` `device_events`)
+
+`POST /device/events` with `type: loop.state_changed` is inspected by the
+server and curated into `state.deviceCommEvents`:
+
+- `RECONNECTING` (incl. from a `DeviceTransportError`) →
+  `transport_downgrade`.
+- `STOPPED` whose detail reports `max_reconnect` exhaustion →
+  `reconnect_exhausted`.
+
+`GET /diagnostics` now exposes `device_events { last_event, count }` and
+`counts.device_events` (length of the ring buffer, most-recent 10). Only
+`kind`, `reason`, `time`, and `device_id` are stored — never tokens or
+secrets. See the inline `/diagnostics` additions block for the schema.
+
+### Loop-state derivation (control loop)
+
+The control loop (`backend/tools/device_control_loop.py`) reports every
+transition as `loop.state_changed` and classifies `DeviceTransportError` as a
+**connection** error (alongside `urllib.error.URLError`, `OSError`,
+`TimeoutError`) so the loop enters `RECONNECTING` + backoff and, after the
+transport recovers, resumes `POLLING` and executes the command — never
+silently downgrading or faking a live link.
+
+### `device_trust.json` schema (append-only)
+
+`runtime-data/device_trust.json`, `schema_version: device_trust.v1`. Minimal,
+zero-PII; the token is stored only as a `sha256` hash:
+
+```json
+{
+  "schema_version": "device_trust.v1",
+  "records": [
+    {
+      "device_id": "prototype-device",
+      "token_hash": "<sha256 hex>",
+      "issued_at": "2026-07-20T12:00:00+00:00",
+      "expires_at": "2026-07-20T12:05:00+00:00",
+      "paired_at": "2026-07-20T12:00:30+00:00",
+      "revoked": false
+    }
+  ]
+}
+```
+
+### Hard rules
+
+- **No silent downgrade**: connection loss / transport drop is explicitly
+  reported as `RECONNECTING` / `STOPPED`; mock vs real is disclosed via
+  `is_mock` and `transport`.
+- **Mock/real disclosure**: `bluetooth` and `serial` adapters are disclosed
+  **stubs** (`is_mock=true`, `transport=ble`/`serial`), never real hardware.
+- **Config-driven**: every new behavior keys off `AI_COMPANION_*` env vars;
+  firmware network is off by default.
+- **No adapter bypass**: the firmware, command, and trust paths never touch
+  the device directly — all execution goes through `get_device_adapter()` +
+  `run_once()`.
+- **Minimal memory**: the trust store holds only `device_id`,
+  `token_hash`, `paired_at`, and `revoked`; no plaintext token, no PII.
+- **Clinical/age/consent gates untouched**: `dialogue.py` is unchanged;
+  the Stage 1 gates remain the authoritative source for those boundaries.
+
 

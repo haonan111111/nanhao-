@@ -106,14 +106,18 @@ class DeviceAdapterStatusApiTests(unittest.TestCase):
         self.assertEqual("http", data["blocking"][0]["selected"])
 
     def test_device_adapter_status_reports_unsupported_adapter(self) -> None:
-        with device_adapter_env({"AI_COMPANION_DEVICE_ADAPTER": "serial"}):
+        with device_adapter_env({"AI_COMPANION_DEVICE_ADAPTER": "lan"}):
             status, data = self.request_json("/device/adapter/status")
 
         self.assertEqual(200, status)
-        self.assertEqual("serial", data["adapter"]["selected"])
+        self.assertEqual("lan", data["adapter"]["selected"])
         self.assertEqual("unsupported", data["adapter"]["status"])
         self.assertIn("mock", data["adapter"]["supported_adapters"])
         self.assertIn("http", data["adapter"]["supported_adapters"])
+        self.assertEqual(
+            ["bluetooth", "http", "mock", "serial"],
+            sorted(data["adapter"]["supported_adapters"]),
+        )
 
     def test_diagnostics_includes_device_adapter_readiness(self) -> None:
         with device_adapter_env({}):

@@ -13,12 +13,24 @@ ADAPTER_SPECS: dict[str, dict[str, Any]] = {
     "mock": {
         "required_config": [],
         "is_mock": True,
+        "transport": "mock",
     },
     "http": {
         "required_config": [
             "AI_COMPANION_DEVICE_HTTP_BASE_URL",
         ],
         "is_mock": False,
+        "transport": "wifi",
+    },
+    "bluetooth": {
+        "required_config": [],
+        "is_mock": True,
+        "transport": "ble",
+    },
+    "serial": {
+        "required_config": [],
+        "is_mock": True,
+        "transport": "serial",
     },
 }
 
@@ -40,6 +52,7 @@ def adapter_detail(env: Mapping[str, str]) -> dict[str, Any]:
             "selected": selected,
             "status": "unsupported",
             "is_mock": False,
+            "transport": "unknown",
             "required_config": [],
             "missing_config": [],
             "supported_adapters": supported_adapters,
@@ -49,9 +62,16 @@ def adapter_detail(env: Mapping[str, str]) -> dict[str, Any]:
     required_config = list(spec["required_config"])
     missing_config = [key for key in required_config if not env_value(env, key)]
     is_mock = bool(spec["is_mock"])
+    transport = str(spec.get("transport", "mock"))
     status = "ready" if not missing_config else "not_ready"
     if is_mock:
-        message = "Mock device adapter is available for local protocol testing only."
+        if selected in ("bluetooth", "serial"):
+            message = (
+                f"{selected} adapter is a disclosed stub, not real hardware; "
+                "available for local protocol testing only."
+            )
+        else:
+            message = "Mock device adapter is available for local protocol testing only."
     elif status == "ready":
         message = "Device adapter configuration is present; supplier runtime execution may still fail visibly."
     else:
@@ -61,6 +81,7 @@ def adapter_detail(env: Mapping[str, str]) -> dict[str, Any]:
         "selected": selected,
         "status": status,
         "is_mock": is_mock,
+        "transport": transport,
         "required_config": required_config,
         "missing_config": missing_config,
         "supported_adapters": supported_adapters,
