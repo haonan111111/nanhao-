@@ -18,7 +18,11 @@ enum class SpeakerChannel { LEFT, RIGHT }
  * @param analysis PCM statistics when the controller produced or observed audio.
  * @param temporaryAudioKept true if a temporary audio file is currently on disk.
  * @param aecAvailable whether AcousticEchoCanceler.isAvailable() reported true.
+ * @param aecEnabled null when unavailable or not attempted; otherwise whether an
+ *   instance for the active audio session was enabled successfully.
  * @param nsAvailable whether NoiseSuppressor.isAvailable() reported true.
+ * @param nsEnabled null when unavailable or not attempted; otherwise whether an
+ *   instance for the active audio session was enabled successfully.
  * @param message optional human-readable detail.
  */
 data class AudioTestResult(
@@ -28,9 +32,24 @@ data class AudioTestResult(
     val analysis: AudioAnalysis? = null,
     val temporaryAudioKept: Boolean = false,
     val aecAvailable: Boolean? = null,
+    val aecEnabled: Boolean? = null,
     val nsAvailable: Boolean? = null,
+    val nsEnabled: Boolean? = null,
     val message: String? = null,
 )
+
+/** Optional capability implemented by controllers that can cancel active capture. */
+interface CancellableAudioCapture {
+    fun cancelCapture()
+}
+
+/**
+ * Compatibility extension: existing [AudioTestController] implementations do
+ * not need to add a method, while cancellable implementations can opt in.
+ */
+fun AudioTestController.cancelCapture() {
+    (this as? CancellableAudioCapture)?.cancelCapture()
+}
 
 /**
  * Hardware-agnostic audio acceptance contract. The Android implementation lives

@@ -1,47 +1,54 @@
 package com.ai3dcompanion.acceptance.audio
 
-import android.media.audiofx.AcousticEchoCanceler
+import android.Manifest
+import android.app.AppOpsManager
+import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
+import android.os.SystemClock
+import android.os.Process
 import com.ai3dcompanion.acceptance.model.CheckStatus
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import kotlin.math.sin
+import java.util.concurrent.atomic.AtomicReference
 
-/**
- * Android-backed [AudioTestController].
- *
- * Design rules (from the acceptance brief):
- * - Microphone capture uses 16 kHz mono PCM 16-bit, capped at [MAX_CAPTURE_MS].
- * - Test tones are a bounded-amplitude 440 Hz sine routed to one channel, capped
- *   at [MAX_TONE_MS]; the audio track is always released.
- * - System volume is never overridden.
- * - AEC/NS availability is reported, never claimed as acoustic-quality-passed.
- * - When the device/emulator cannot provide input, the result is NOT_RUN, never PASS.
- * - Captured audio is held in memory; no temporary file is written during a plain
- *   capture. [deleteTemporaryAudio] removes any temporary file an explicit
- *   playback request created, and is safe to call when none exists.
- */
-class AndroidAudioTestController : AudioTestController {
+/** Android-backed audio acceptance checks with bounded capture and playback. */
+class AndroidAudioTestController(context: Context) : AudioTestController, CancellableAudioCapture {
+    private val appContext = context.applicationContext
+    private val activeCapture = AtomicReference<CaptureSession?>()
     private var tempFile: File? = null
 
     override fun captureFor(durationMs: Long): AudioTestResult {
-        val cappedMs = durationMs.coerceIn(MIN_CAPTURE_MS, MAX_CAPTURE_MS.toLong())
-        val minBuffer = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        )
-        if (minBuffer <= 0) {
-            return AudioTestResult(CheckStatus.NOT_RUN, "capture_unsupported")
+        val session = CaptureSession()
+        if (!activeCapture.compareAndSet(null, session)) {
+            return AudioTestResult(CheckStatus.NOT_RUN, "capture_unavailable", message = "capture_busy")
         }
+
+        val startedAt = SystemClock.elapsedRealtime()
+        val cappedMs = durationMs.coerceIn(MIN_CAPTURE_MS, MAX_CAPTURE_MS)
+        val deadline = startedAt + cappedMs
         var record: AudioRecord? = null
+        var aec: EffectProbe? = null
+        var ns: EffectProbe? = null
         try {
+            if (!hasRecordAudioAccess()) {
+                return AudioTestResult(CheckStatus.BLOCKED, "capture_permission_denied")
+            }
+            val minBuffer = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuffer <= 0) {
+                return AudioTestResult(CheckStatus.NOT_RUN, "capture_unsupported")
+            }
+
             record = AudioRecord(
                 MediaRecorder.AudioSource.MIC,
                 SAMPLE_RATE,
@@ -52,106 +59,129 @@ class AndroidAudioTestController : AudioTestController {
             if (record.state != AudioRecord.STATE_INITIALIZED) {
                 return AudioTestResult(CheckStatus.NOT_RUN, "capture_unavailable")
             }
-            val aecAvailable = safeEffectAvailable { AcousticEchoCanceler.isAvailable() }
-            val nsAvailable = safeEffectAvailable { NoiseSuppressor.isAvailable() }
-            record.startRecording()
 
-            val numBytes = ((cappedMs / 1000.0) * SAMPLE_RATE * 2).toInt()
-            val pcm = ByteArray(numBytes)
-            var offset = 0
-            val deadline = System.currentTimeMillis() + cappedMs + 1000
-            while (offset < numBytes && System.currentTimeMillis() < deadline) {
-                val toRead = minOf(minBuffer, numBytes - offset)
-                val read = record.read(pcm, offset, toRead, AudioRecord.READ_BLOCKING)
-                if (read <= 0) break
-                offset += read
+            aec = createEffectProbe(
+                available = { AcousticEchoCanceler.isAvailable() },
+                create = { AcousticEchoCanceler.create(record.audioSessionId) },
+            )
+            ns = createEffectProbe(
+                available = { NoiseSuppressor.isAvailable() },
+                create = { NoiseSuppressor.create(record.audioSessionId) },
+            )
+
+            record.startRecording()
+            if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                return captureResult(CheckStatus.NOT_RUN, "capture_unavailable", aec = aec, ns = ns)
             }
-            val captured = if (offset < numBytes) pcm.copyOf(offset) else pcm
-            val analysis = AudioSignalAnalyzer.analyze(captured)
-            return AudioTestResult(
-                status = CheckStatus.PASS,
-                code = "capture_ok",
+
+            val targetBytes = (cappedMs * SAMPLE_RATE * BYTES_PER_SAMPLE / 1_000L).toInt()
+            val pcm = ByteArray(targetBytes)
+            var offset = 0
+            var readError: Int? = null
+            while (
+                offset < targetBytes &&
+                !session.cancelled &&
+                SystemClock.elapsedRealtime() < deadline
+            ) {
+                val read = try {
+                    record.read(
+                        pcm,
+                        offset,
+                        minOf(minBuffer, targetBytes - offset),
+                        AudioRecord.READ_NON_BLOCKING,
+                    )
+                } catch (error: SecurityException) {
+                    throw error
+                } catch (_: Exception) {
+                    readError = AudioRecord.ERROR_INVALID_OPERATION
+                    break
+                }
+                when {
+                    read > 0 -> offset += read
+                    read < 0 -> {
+                        readError = read
+                        break
+                    }
+                    else -> {
+                        val remainingMs = deadline - SystemClock.elapsedRealtime()
+                        if (remainingMs > 0) {
+                            SystemClock.sleep(minOf(READ_RETRY_DELAY_MS, remainingMs))
+                        }
+                    }
+                }
+            }
+
+            val completeBytes = offset - (offset % BYTES_PER_SAMPLE)
+            val analysis = AudioSignalAnalyzer.analyze(pcm.copyOf(completeBytes))
+            val assessment = AudioCapturePolicy.assess(session.cancelled, readError, analysis)
+            return captureResult(
+                status = assessment.status,
+                code = assessment.code,
                 analysis = analysis,
-                temporaryAudioKept = false,
-                aecAvailable = aecAvailable,
-                nsAvailable = nsAvailable,
+                aec = aec,
+                ns = ns,
             )
         } catch (_: SecurityException) {
-            return AudioTestResult(CheckStatus.NOT_RUN, "capture_permission")
+            return captureResult(
+                CheckStatus.BLOCKED,
+                "capture_permission_denied",
+                aec = aec,
+                ns = ns,
+            )
         } catch (_: Exception) {
-            return AudioTestResult(CheckStatus.NOT_RUN, "capture_unavailable")
+            return captureResult(CheckStatus.NOT_RUN, "capture_unavailable", aec = aec, ns = ns)
         } finally {
             try {
                 record?.stop()
             } catch (_: Exception) {
-                // Best-effort stop before release.
+                // Best-effort stop before releasing session resources.
             }
+            releaseEffect(aec)
+            releaseEffect(ns)
             try {
                 record?.release()
             } catch (_: Exception) {
-                // Best-effort release.
+                // The stable result code already captures the operation outcome.
             }
+            activeCapture.compareAndSet(session, null)
         }
     }
 
-    override fun playChannel(channel: SpeakerChannel, durationMs: Long): AudioTestResult {
-        val cappedMs = durationMs.coerceIn(MIN_TONE_MS, MAX_TONE_MS.toLong())
-        val numFrames = ((cappedMs / 1000.0) * TONE_RATE).toInt()
-        val stereo = ByteBuffer.allocate(numFrames * 4).order(ByteOrder.LITTLE_ENDIAN)
-        for (i in 0 until numFrames) {
-            val sample = (sin(2.0 * Math.PI * i / TONE_RATE * TONE_FREQUENCY) * TONE_AMPLITUDE)
-                .toInt()
-                .toShort()
-            when (channel) {
-                SpeakerChannel.LEFT -> {
-                    stereo.putShort(sample)
-                    stereo.putShort(0)
-                }
-                SpeakerChannel.RIGHT -> {
-                    stereo.putShort(0)
-                    stereo.putShort(sample)
-                }
-            }
-        }
+    override fun cancelCapture() {
+        activeCapture.get()?.cancelled = true
+    }
 
-        var track: AudioTrack? = null
-        try {
-            val format = AudioFormat.Builder()
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(TONE_RATE)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                .build()
-            val attributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build()
-            track = AudioTrack.Builder()
-                .setAudioAttributes(attributes)
-                .setAudioFormat(format)
-                .setBufferSizeInBytes(stereo.capacity())
+    override fun playChannel(channel: SpeakerChannel, durationMs: Long): AudioTestResult {
+        val cappedMs = durationMs.coerceIn(MIN_TONE_MS, MAX_TONE_MS)
+        val pcm = StereoToneGenerator.generate(channel, cappedMs)
+        val track = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(TONE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(pcm.size)
                 .setTransferMode(AudioTrack.MODE_STATIC)
                 .build()
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                return AudioTestResult(CheckStatus.NOT_RUN, "playback_unavailable", channel = channel)
-            }
-            track.write(stereo.array(), 0, stereo.capacity())
-            track.play()
-            Thread.sleep(cappedMs)
-            return AudioTestResult(CheckStatus.PASS, "playback_ok", channel = channel)
         } catch (_: Exception) {
             return AudioTestResult(CheckStatus.NOT_RUN, "playback_unavailable", channel = channel)
-        } finally {
-            try {
-                track?.stop()
-            } catch (_: Exception) {
-                // Best-effort stop before release.
-            }
-            try {
-                track?.release()
-            } catch (_: Exception) {
-                // Best-effort release.
-            }
         }
+
+        val outcome = StaticPlaybackRunner(SystemClock::sleep).play(
+            AndroidStaticPcmOutput(track),
+            pcm,
+            cappedMs,
+        )
+        return AudioTestResult(CheckStatus.NOT_RUN, outcome.code, channel = channel)
     }
 
     override fun deleteTemporaryAudio(): Boolean {
@@ -164,20 +194,117 @@ class AndroidAudioTestController : AudioTestController {
         }
     }
 
-    private inline fun safeEffectAvailable(query: () -> Boolean): Boolean = try {
-        query()
-    } catch (_: Exception) {
-        false
+    private fun captureResult(
+        status: CheckStatus,
+        code: String,
+        analysis: AudioAnalysis? = null,
+        aec: EffectProbe?,
+        ns: EffectProbe?,
+    ) = AudioTestResult(
+        status = status,
+        code = code,
+        analysis = analysis,
+        temporaryAudioKept = false,
+        aecAvailable = aec?.available,
+        aecEnabled = aec?.enabled,
+        nsAvailable = ns?.available,
+        nsEnabled = ns?.enabled,
+    )
+
+    private fun createEffectProbe(
+        available: () -> Boolean,
+        create: () -> AudioEffect?,
+    ): EffectProbe {
+        val isAvailable = try {
+            available()
+        } catch (_: Exception) {
+            false
+        }
+        if (!isAvailable) return EffectProbe(available = false, effect = null, enabled = null)
+
+        return try {
+            val effect = create()
+            if (effect == null) {
+                EffectProbe(available = true, effect = null, enabled = false)
+            } else {
+                val enabled = try {
+                    effect.setEnabled(true) == AudioEffect.SUCCESS && effect.enabled
+                } catch (_: Exception) {
+                    false
+                }
+                EffectProbe(available = true, effect = effect, enabled = enabled)
+            }
+        } catch (_: Exception) {
+            EffectProbe(available = true, effect = null, enabled = false)
+        }
+    }
+
+    private fun releaseEffect(probe: EffectProbe?) {
+        try {
+            probe?.effect?.release()
+        } catch (_: Exception) {
+            // Effect release is best effort after its enabled state was recorded.
+        }
+    }
+
+    private fun hasRecordAudioAccess(): Boolean {
+        if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        val appOps = appContext.getSystemService(AppOpsManager::class.java) ?: return false
+        return when (
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_RECORD_AUDIO,
+                Process.myUid(),
+                appContext.packageName,
+            )
+        ) {
+            AppOpsManager.MODE_ALLOWED, AppOpsManager.MODE_FOREGROUND -> true
+            else -> false
+        }
+    }
+
+    private class CaptureSession {
+        @Volatile
+        var cancelled: Boolean = false
+    }
+
+    private data class EffectProbe(
+        val available: Boolean,
+        val effect: AudioEffect?,
+        val enabled: Boolean?,
+    )
+
+    private class AndroidStaticPcmOutput(
+        private val track: AudioTrack,
+    ) : StaticPcmOutput {
+        override val state: StaticPcmState
+            get() = when (track.state) {
+                AudioTrack.STATE_NO_STATIC_DATA -> StaticPcmState.NO_STATIC_DATA
+                AudioTrack.STATE_INITIALIZED -> StaticPcmState.INITIALIZED
+                else -> StaticPcmState.UNAVAILABLE
+            }
+
+        override fun write(pcm: ByteArray): Int =
+            track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+
+        override fun play() = track.play()
+
+        override fun stop() = track.stop()
+
+        override fun release() = track.release()
     }
 
     private companion object {
-        const val SAMPLE_RATE = 16000
+        const val SAMPLE_RATE = 16_000
+        const val BYTES_PER_SAMPLE = 2
         const val MIN_CAPTURE_MS = 1L
-        const val MAX_CAPTURE_MS = 10000
-        const val TONE_RATE = 44100
-        const val TONE_FREQUENCY = 440.0
-        const val TONE_AMPLITUDE = (0.3 * 32767).toInt()
+        const val MAX_CAPTURE_MS = 10_000L
+        const val READ_RETRY_DELAY_MS = 5L
+        const val TONE_RATE = 44_100
         const val MIN_TONE_MS = 1L
-        const val MAX_TONE_MS = 3000
+        const val MAX_TONE_MS = 3_000L
     }
 }
