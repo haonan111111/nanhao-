@@ -893,6 +893,9 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 return
             try:
                 status, response = handle_voice_message(state, body)
+            except DeviceCapabilityValidationError as exc:
+                json_response(self, device_capabilities_error(exc), status=400)
+                return
             except PersonaNotFoundError as exc:
                 json_response(
                     self,
@@ -900,10 +903,33 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                     status=400,
                 )
                 return
-            if status == 200:
+            except ClinicalBoundaryViolation as exc:
+                # Clinical/medical boundary crossed in the generated reply.
+                # Persist the recorded intercept, then hard-fail with 422 and
+                # NEVER return a disguised-success reply.
                 save_state(state)
-            else:
+                json_response(
+                    self,
+                    {"error": "clinical_boundary_violation", "kind": exc.kind, "message": exc.reason},
+                    status=422,
+                )
+                return
+            except AgeConsentRequired as exc:
+                # Sensitive persona requested without a valid adult opt-in.
                 save_state(state)
+                json_response(
+                    self,
+                    {"error": "age_consent_required", "scope": exc.scope, "message": exc.message},
+                    status=403,
+                )
+                return
+            except Exception as exc:
+                # Real provider unreachable/timeout (or other runtime fault):
+                # surface 503, persist any recorded degradation, never mock.
+                save_state(state)
+                json_response(self, provider_runtime_error_payload("llm", provider_status, exc), status=503)
+                return
+            save_state(state)
             json_response(self, response, status=status)
             return
 
