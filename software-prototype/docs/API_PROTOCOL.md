@@ -1273,7 +1273,7 @@ This appends a `revoked` record; history is never rewritten.
 Returns a non-PII trust summary (`200`):
 ```json
 {
-  "schema_version": "device.trust.v1",
+  "schema_version": "device_trust.v1",
   "record_count": 2,
   "paired_devices": [
     { "device_id": "prototype-device", "paired_at": "..." }
@@ -1444,12 +1444,13 @@ zero-PII; the token is stored only as a `sha256` hash:
   "schema_version": "device_trust.v1",
   "records": [
     {
+      "record_id": "trust-1721500000000-0",
       "device_id": "prototype-device",
-      "token_hash": "<sha256 hex>",
-      "issued_at": "2026-07-20T12:00:00+00:00",
-      "expires_at": "2026-07-20T12:05:00+00:00",
+      "token_hash": "<sha256 hex of one-time token>",
       "paired_at": "2026-07-20T12:00:30+00:00",
-      "revoked": false
+      "status": "active",
+      "issued_at": "2026-07-20T12:00:00+00:00",
+      "revoked_at": null
     }
   ]
 }
