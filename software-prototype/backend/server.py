@@ -1242,14 +1242,18 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
     server_version = SERVER_VERSION
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        # Stage7: ensure a device-bound master key exists before any request
-        # touches at-rest state / ledgers. ``main()`` also calls this, but
-        # self-initializing keeps the handler correct when it is started
-        # directly (e.g. by the API unit tests) without the full bootstrap.
-        # ``ensure()`` is idempotent: device mode leaves the key unlocked;
-        # passphrase mode keeps it locked (the caller maps that to HTTP 423).
-        super().__init__(*args, **kwargs)
+        # Stage7: ensure a device-bound master key exists BEFORE the
+        # request is handled. BaseHTTPRequestHandler.__init__ runs
+        # handle() synchronously, so calling ensure() afterwards would be
+        # too late for the current request and would also clobber a
+        # passphrase unlock performed during that same request. The guard
+        # in KeyManager.ensure() makes later calls no-ops, so an unlock
+        # survives into the next request instead of being re-locked.
+        # ``main()`` also calls ensure() at startup; self-initializing
+        # keeps the handler correct when started directly (e.g. by the
+        # API unit tests) without the full bootstrap.
         KeyManager.get_default().ensure()
+        super().__init__(*args, **kwargs)
 
     def translate_path(self, path: str) -> str:
         parsed = urlparse(path)
@@ -1287,15 +1291,22 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
 
     def _do_get_body(self) -> None:
         parsed = urlparse(self.path)
-        state = load_state()
 
         if parsed.path == "/health":
             json_response(self, {"ok": True, "service": "software-prototype", "time": utc_now()})
             return
 
+        # Stage7: /security/status must stay readable even while the key
+        # is passphrase-locked. It only reads KeyManager state (never the
+        # encrypted state file), so it is dispatched BEFORE the eager
+        # ``load_state()`` below -- otherwise load_state() would try to
+        # decrypt state.json with a locked key and the whole GET would
+        # 423 before reaching this handler.
         if parsed.path == "/security/status":
             self._handle_security_status()
             return
+
+        state = load_state()
 
         if parsed.path == "/diagnostics":
             json_response(self, build_diagnostics(state))

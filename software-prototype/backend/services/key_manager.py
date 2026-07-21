@@ -69,6 +69,7 @@ class KeyManager:
         self._kek: bytes | None = None
         self._locked = True
         self._passphrase_set = False
+        self._initialized = False
 
     # ---- singleton-ish default (shared across the server) ---------- #
     @classmethod
@@ -80,11 +81,23 @@ class KeyManager:
 
     # ---- ensure a key exists on first run ------------------------- #
     def ensure(self) -> None:
-        """Create the MK if absent; otherwise load metadata (no decrypt)."""
+        """Create the MK if absent; otherwise load metadata (no decrypt).
+
+        Idempotent: the in-memory key state is the single source of
+        truth after the first call, so a passphrase-mode ``unlock()``
+        performed mid-process is NOT clobbered by a later ``ensure()``
+        re-reading the on-disk (locked) metadata. Every mutator
+        (``unlock``, ``set_passphrase``, ``rotate``, ``erase``) updates
+        the in-memory state directly, so the guarded no-op stays
+        consistent.
+        """
+        if self._initialized:
+            return
         if self._path.exists():
             self._load_metadata()
-            return
-        self._generate_and_persist()
+        else:
+            self._generate_and_persist()
+        self._initialized = True
 
     def _generate_and_persist(self) -> None:
         mk = secrets.token_bytes(_MK_LEN)
