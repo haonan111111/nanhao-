@@ -1,104 +1,63 @@
-%% 4.1 正常会话：限流 → 预算 → 内容安全(输入) → 重试/熔断 → provider → 内容安全(输出) → 指标 → 临床
+%% 4.1 打字输入：直达 /session/message（thinking -> speaking）
 sequenceDiagram
-    participant C as Client
-    participant S as server (POST /session/message)
+    participant U as User
+    participant UI as AvatarStateMachine(app.js)
+    participant S as server POST /session/message
     participant D as Dialogue(handle_session_message)
-    participant RL as RateLimiter(llm)
-    participant CS as ContentSafetyProvider
-    participant RT as Retry+Circuit(llm)
-    participant P as LLM Provider(mock/doubao)
-    participant M as AIMetrics/EventLog
-    participant CG as ClinicalGuard
-
-    C->>S: POST /session/message {text, persona}
-    S->>S: provider_unavailable_payload(["llm","tts"])  %% 最外就绪门禁
-    alt 未就绪
-        S-->>C: 503 provider_not_ready
-    else 就绪
-        S->>D: handle_session_message(...)
-        D->>D: age/consent gate（敏感 persona 缺同意→403）
-        D->>RL: acquire("llm","global")
-        alt 桶空
-            RL-->>D: allowed=false
-            D-->>S: 429 rate_limited + Retry-After
-            S->>M: record_ai_service_event("rate_limited","llm")
-        else 通过
-            D->>CS: check_input(text, persona)
-            alt 命中
-                CS-->>D: SafetyVerdict(allowed=false, kind)
-                D-->>S: 400 content_safety_violation + kind
-                S->>M: record_ai_service_event("content_safety","...")
-            else 通过
-                D->>RT: with_provider_call("llm", provider.generate)
-                alt 熔断 open
-                    RT-->>D: raise CircuitOpenError
-                    D-->>S: 503 circuit_open
-                    S->>M: record_ai_service_event("circuit_open","llm")
-                else 重试成功
-                    RT->>P: generate(...) 经指数退避+抖动
-                    P-->>RT: reply
-                    RT-->>D: reply
-                    D->>CS: check_output(reply.text, persona)
-                    alt 命中
-                        CS-->>D: SafetyVerdict(allowed=false, kind)
-                        D-->>S: 400 content_safety_violation + kind
-                        S->>M: record_ai_service_event("content_safety","...")
-                    else 通过
-                        D->>M: record_request(latency); record_tokens(in,out)
-                        D->>D: budget.add_usage(state, in, out)
-                        D->>CG: evaluate(reply)  %% clinical_guard 不变
-                        alt 越界
-                            CG-->>D: raise ClinicalBoundaryViolation
-                            D-->>S: 422 clinical_boundary_violation（不变）
-                        else 通过
-                            D-->>S: 200 reply（不泄露密钥/对话）
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-%% 4.2 预算超限：显式拒绝（不静默放行）
-sequenceDiagram
-    participant C as Client
-    participant S as server
-    participant D as Dialogue
-    participant RL as RateLimiter(llm)
-    participant B as TokenBudgetTracker
-    participant M as EventLog
-
-    C->>S: POST /session/message（持续累积）
+    U->>UI: 输入文字并提交（打字模式）
+    UI->>UI: beginThinking()  %% 打字不展示 listening
+    UI->>S: POST /session/message {text, nickname, persona, fullMemory}
     S->>D: handle_session_message(...)
-    D->>RL: acquire("llm")  %% 通过
-    D->>B: check_budget(state, in_tokens, out_tokens=0)
-    alt session/daily 已用 >= 上限
-        B-->>D: False
-        D-->>S: 429 budget_exceeded（不调用 provider）
-        S->>M: record_ai_service_event("budget_exceeded", kind)
-        Note over S,C: /ai/status 与 /diagnostics ai_service 显示 used/limit/remaining
-    else 余量充足
-        B-->>D: True
-        D->>D: 继续 provider 调用（4.1 流程）
-        D->>B: add_usage(state, in, out)  %% 成功后才扣减
-    end
+    D->>D: 横切编排(限流→预算→安全→重试/熔断→provider→安全→指标→临床)
+    D->>D: _derive_avatar_state(phase, text) -> speaking|waking|homecoming
+    D-->>S: 200 {reply, avatar:{state,emotion,action}}
+    S-->>UI: 200 response
+    UI->>UI: applyServerAvatar(response.avatar)  %% 终态权威
+    UI->>UI: 播放 speaking 动画(时长≈display_text长度)
+    UI->>UI: toIdle() 无新输入(≤idleMs)
 
-%% 4.3 熔断 open：持续失败显式可见（不空转重试）
+%% 4.2 语音输入：/asr/transcribe(listening) -> /session/message(thinking -> speaking)
 sequenceDiagram
-    participant C as Client
-    participant S as server
+    participant U as User
+    participant UI as AvatarStateMachine
+    participant A as server POST /asr/transcribe
+    participant S as server POST /session/message
     participant D as Dialogue
-    participant RT as Retry+Circuit(llm)
-    participant P as Real Provider(doubao)
-
-    Note over RT: 连续失败累计达 AI_COMPANION_AI_CIRCUIT_FAILURE_THRESHOLD(5)
-    RT->>RT: 熔断 open（cooldown=30000ms）
-    C->>S: POST /session/message
+    U->>UI: 语音输入（语音模式）
+    UI->>UI: beginListening()  %% 仅语音模式显示
+    UI->>A: POST /asr/transcribe {audio_base64/text}
+    A-->>UI: 200 {transcript}
+    UI->>UI: beginThinking()
+    UI->>S: POST /session/message {text: transcript, ...}
     S->>D: handle_session_message(...)
-    D->>RT: with_provider_call("llm", provider.generate)
-    RT->>RT: allow()==False（open/冷却中）
-    RT-->>D: raise CircuitOpenError
-    D-->>S: 503 circuit_open（不空转重试）
-    S->>S: record_ai_service_event("circuit_open","llm")
-    Note over S,C: /ai/status circuit.llm.state="open"；/diagnostics 可见
-    Note over P: 真实 provider 仍绝不回退 mock（沿用 dialogue 既有语义）
+    D-->>S: 200 {avatar:{state,emotion,action}}
+    S-->>UI: 200
+    UI->>UI: applyServerAvatar -> speaking
+
+%% 4.3 错误/拦截：非 2xx -> 前端 applyError（error/blocked，绝不本地 mock）
+sequenceDiagram
+    participant UI as AvatarStateMachine
+    participant S as server POST /session/message
+    participant D as Dialogue
+    UI->>S: POST /session/message
+    S->>D: handle_session_message
+    D-->>S: raise RateLimitExceededError / ClinicalBoundaryViolation / ...
+    S-->>UI: 429/400/422/403/503 {error, kind, message}
+    UI->>UI: applyError(error, kind, message)
+    Note over UI: map_error_to_avatar -> error/blocked + 中性文案
+    UI->>UI: 绝不调用 mockAiReply
+    UI-->>UI: chat 区显示系统提示(非 AI 假回复)，主区仅中性文案
+    Note over S: 技术细节仅 /diagnostics 全量披露
+
+%% 4.4 唤醒 / 回家：后端权威 avatar.state（前端不猜测相位）
+sequenceDiagram
+    participant UI as AvatarStateMachine
+    participant S as server POST /session/message
+    participant D as Dialogue
+    Note over D: phase = idle / sleeping
+    UI->>S: POST /session/message {"宝宝我回来啦"}
+    S->>D: handle_session_message
+    D->>D: HOME_RE 命中 -> _derive_avatar_state -> "homecoming"
+    D-->>S: 200 {avatar:{state:"homecoming", emotion, action}}
+    S-->>UI: 200
+    UI->>UI: applyServerAvatar -> homecoming 动画 + 回家文案

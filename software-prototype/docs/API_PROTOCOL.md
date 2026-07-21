@@ -207,8 +207,9 @@ configurable; `sleep` must be strictly greater than `idle`.
 ### avatar_state `waking`
 
 `waking` is added to the `avatar_state.state` allowlist
-(`idle`, `listening`, `thinking`, `speaking`, `sleeping`, `offline`, `error`,
-`waking`). It is the transient in-message expression of a wake: when a new
+(`idle`, `listening`, `thinking`, `speaking`, `waking`, `homecoming`,
+`sleeping`, `error`, `blocked`). It is the transient in-message expression of a
+wake: when a new
 message arrives while the session is `idle`/`sleeping`, the orchestration layer
 sets `avatar_state.state = "waking"` and (for non-homecoming messages) prepends
 a lightweight greeting, then the device transitions to `speaking`.
@@ -621,7 +622,7 @@ Unknown payload fields are rejected. Required string fields must be non-empty.
 
 Rules:
 
-- Allowed `state`: `idle`, `listening`, `thinking`, `speaking`, `sleeping`, `offline`, `error`, `waking`.
+- Allowed `state`: `idle`, `listening`, `thinking`, `speaking`, `waking`, `homecoming`, `sleeping`, `error`, `blocked` (the 9-state avatar vocabulary; `offline` is no longer produced — backend-unreachable maps to `error`).
 - Allowed `emotion`: `neutral`, `friendly`, `surprised`, `calm`, `focused`, `happy`.
 - Allowed `action`: `idle`, `idle_talk`, `wake_and_wave`, `listen`, `confirm`, `explain`, `wave`.
 - `asset` is optional and must be a string when present.
@@ -1691,6 +1692,134 @@ raises is surfaced as `503` (no silent mock). The existing `provider_not_ready`
 - **Provider boundaries are not bypassed**: cross-cutting code wraps
   `providers/*` / `asr/*` / `tts/*` entity methods; it never edits them.
 - **Clinical/age/consent gates untouched** (Stage 1 remains authoritative).
+
+## Sellable Stage 5 — Avatar Content Pipeline (new)
+
+Stage 5 adds a reusable avatar visual state machine driven authoritatively by
+the backend `avatar` block, rendered in native JS (zero third-party deps, no
+React/animation/3D libs). The same 9-state vocabulary is the single source of
+truth shared by the web frontend (`frontend/avatar.js`) and the device
+`avatar_state` command, so web and device stay in lockstep. There is **no
+silent degradation**: every backend error/intercept is reflected honestly as
+`error`/`blocked` — a local mock reply is used **only** in the explicit
+"离线演示模式" (Local demo) toggle, never as a silent fallback for a non-2xx
+response.
+
+### The 9-state avatar vocabulary
+
+`services/avatar_state.AVATAR_STATES` (and the mirrored `frontend/avatar.js`
+`AVATAR_STATES`) is the single source of truth:
+
+| State | Meaning | Driver |
+| --- | --- | --- |
+| `idle` | 待机（轻微呼吸） | device idle |
+| `listening` | 听写中（ASR 活动） | frontend-derived (voice mode) |
+| `thinking` | 思考中（LLM 生成） | frontend-derived |
+| `speaking` | 说话中 | backend `avatar.state=speaking` |
+| `waking` | 唤醒过渡（上升） | backend `avatar.state=waking` |
+| `homecoming` | 回家（上升 + 挥手） | backend `avatar.state=homecoming` (HOME_RE 命中) |
+| `sleeping` | 休眠（低功耗） | device sleep |
+| `error` | 错误 / 降级 | backend 非 2xx (503/429) 或后端不可达 |
+| `blocked` | 边界拦截 | backend 400/422/403 |
+
+`listening` and `thinking` are **frontend-derived** intermediate states (during
+the `/asr/transcribe` and `/session/message` calls respectively). The terminal
+states `speaking` / `waking` / `homecoming` come **only** from the backend
+`avatar` block. The web channel does not invent its own state names.
+
+### POST /session/message and POST /session/voice-message — `avatar` block
+
+The 200 response now carries a top-level `avatar` block — the authoritative
+terminal state, equal to the `avatar_state` device command payload:
+
+```json
+{
+  "avatar": {
+    "state": "speaking",
+    "emotion": "friendly",
+    "action": "idle_talk",
+    "reason": null
+  },
+  "reply": { "emotion": "friendly", "action": "idle_talk", "...": "..." },
+  "device_commands": [
+    { "type": "avatar_state", "payload": { "state": "speaking", "emotion": "friendly", "action": "idle_talk" } },
+    { "type": "audio_tts", "payload": { "...": "..." } }
+  ]
+}
+```
+
+Rules:
+
+- `avatar.state` / `avatar.emotion` / `avatar.action` are identical to the
+  `avatar_state` device command payload (web/device lockstep, single source).
+- `avatar.reason` is `null` on a success path; it carries a human-readable
+  reason **only** on an error response (`error`/`blocked`).
+- The `avatar` block carries **no `is_mock`** field — `is_mock` has a single
+  source in `build_provider_status()` and is never duplicated here.
+- `waking` / `homecoming` derivation (orchestration layer, `dialogue.py`
+  `_derive_avatar_state`):
+  - session phase `idle`/`sleeping` **and** `HOME_RE` (`回来|回家|宝宝`) hit →
+    `homecoming`; the provider text/action are kept untouched (no greeting
+    prepended).
+  - session phase `idle`/`sleeping` (no homecoming) → `waking`; a lightweight
+    greeting is prepended to the reply and the action becomes `wake_and_wave`
+    (or `listen` for `emotional_support`, `confirm` for `reminder`), then the
+    device transitions to `speaking`.
+  - otherwise → `speaking`.
+
+### Error → avatar mapping (honest, no new codes)
+
+The frontend (and the optional backend `build_avatar_error`, P1-1) maps Stage 4
+error codes to `error`/`blocked` + a neutral caption. The backend attaches an
+`avatar` block to every error response (wrapped with `with_avatar_error`):
+
+| HTTP | `error` | Avatar `state` | Neutral caption |
+| --- | --- | --- | --- |
+| `503` | `provider_not_ready` / `circuit_open` / `provider_request_failed` | `error` | 服务降级：AI 暂不可用，请稍后 |
+| `429` | `rate_limited` | `error` | 请求太频繁，请稍后再试 |
+| `429` | `budget_exceeded` | `error` | 额度已用尽，请稍后再试 |
+| `400` | `content_safety_violation` | `blocked` | 这条内容我需要先确认一下边界 |
+| `422` | `clinical_boundary_violation` | `blocked` | 这个话题我需要先停一下 |
+| `403` | `age_consent_required` | `blocked` | 这个模式需要先完成成年同意 |
+
+Rules:
+
+- A non-2xx HTTP response is rendered as `error`/`blocked` with the neutral
+  caption and **never** falls back to a local mock reply (the silent
+  `mockAiReply` fallback was removed).
+- A network failure (no HTTP response at all) renders `error` ("后端未连接…")
+  unless the explicit "离线演示模式" toggle is on, in which case a clearly
+  labelled Local placeholder reply is used.
+- The connection badge always reflects Local/offline — it never claims a real
+  cloud connection.
+
+### GET /diagnostics — `avatar.render` (honest disclosure)
+
+`GET /diagnostics` now includes an `avatar` block disclosing the placeholder
+render mode (the real 3D hologram renderer is deferred per the Decision Rule):
+
+```json
+{
+  "avatar": { "render": "placeholder(deferred)" }
+}
+```
+
+This is a read-only constant from `services.avatar_state.AVATAR_RENDER_MODE`;
+it never polls or touches the provider layer.
+
+### Hard rules
+
+- **Single source of truth**: the 9-state vocabulary (`services.avatar_state`
+  for backend, `frontend/avatar.js` for web) is the only state list; the device
+  command allowlist (`ALLOWED_AVATAR_STATES`) mirrors it exactly.
+- **No silent degradation**: every boundary / provider / rate / budget failure
+  is reflected honestly; no local mock success for a non-2xx response.
+- **No provider pollution**: Stage 5 logic lives only in the orchestration
+  layer (`services/avatar_state.py`, `dialogue.py`) and `server.py`;
+  `providers/*`, `asr/*`, `tts/*` entity methods are untouched.
+- **Minimal memory**: no plaintext dialogue is persisted by the avatar layer;
+  idle/sleep thresholds are fetched from `/diagnostics` (`session.idle_ms` /
+  `sleep_ms`) and reused via `SessionPhaseTracker`, never hardcoded.
 
 
 

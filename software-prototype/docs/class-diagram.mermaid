@@ -1,138 +1,56 @@
 classDiagram
-    class SafetyVerdict {
-        +allowed: bool
-        +kind: str|null
+    class AvatarStateVocab {
+        <<module: services.avatar_state>>
+        +AVATAR_STATES: set~str~
+        +AVATAR_RENDER_MODE: str
+        +build_avatar_state(state, emotion, action, reason) dict
+        +map_error_to_avatar(error, kind) dict
+    }
+    class AvatarBlock {
+        +state: str
+        +emotion: str
+        +action: str
         +reason: str|null
     }
-    class ContentSafetyProvider {
-        <<Protocol>>
-        +is_mock: bool
-        +check_input(text: str, persona: str, **) SafetyVerdict
-        +check_output(text: str, persona: str, **) SafetyVerdict
-    }
-    class MockHeuristicContentSafetyProvider {
-        +is_mock = true
-        +check_input(text, persona) SafetyVerdict
-        +check_output(text, persona) SafetyVerdict
-    }
-    class TokenBucket {
-        -capacity: int
-        -refill_per_sec: float
-        -tokens: float
-        -last_refill: float
-        +try_acquire(n, now) bool
-        +remaining(now) float
-        +reset_at_ms(now) float|None
-    }
-    class SlidingWindow {
-        -capacity: int
-        -window_ms: int
-        -hits: list~float~
-        +try_acquire(n, now) bool
-        +remaining(now) int
-    }
-    class RateLimiter {
-        -_buckets: dict
-        +acquire(kind, scope) tuple
-        +snapshot() dict
-    }
-    class CircuitBreaker {
-        -threshold: int
-        -cooldown_ms: int
-        -failures: int
-        -opened_at: float|null
-        -state: str
-        +allow() bool
-        +record_success() void
-        +record_failure() void
-    }
-    class RetryModule {
-        +with_retry(call, max_attempts, base_ms, max_ms, factor, jitter_ratio) Any
-        +with_provider_call(kind, call) Any
-        +get_circuit_breaker(kind) CircuitBreaker
-    }
-    class AIMetrics {
-        -request_count: int
-        -latency_samples: list~float~
-        -error_count: int
-        -token_in: int
-        -token_out: int
-        -rate_limited: int
-        -budget_exceeded: int
-        -circuit_open: int
-        +record_request(latency_ms) void
-        +record_error() void
-        +record_tokens(in_t, out_t) void
-        +record_rate_limited() void
-        +record_budget_exceeded() void
-        +record_circuit_open() void
-        +snapshot() dict
-    }
-    class TokenBudgetTracker {
-        +check_budget(state, in_tokens, out_tokens) bool
-        +add_usage(state, in_tokens, out_tokens) void
-        +get_budget_status(state) dict
-        -_estimate_tokens(text) int
-    }
-    class RateLimitExceededError {
-        <<ValueError>>
-        +remaining: int
-        +reset_at: str
-    }
-    class BudgetExceededError {
-        <<ValueError>>
-        +budget_kind: str
-    }
-    class ContentSafetyViolationError {
-        <<ValueError>>
-        +kind: str
-    }
-    class CircuitOpenError {
-        <<ValueError>>
-        +kind: str
-    }
-    class ProviderStatus {
-        <<module>>
-        +build_provider_status(env) dict
-    }
-    class EventLog {
-        <<module>>
-        +record_ai_service_event(state, kind, reason) void
-        +latest_ai_service_event(state) dict|null
-        +ai_service_event_count(state) int
-        +record_provider_degradation(state, kind, err) void
-    }
     class DialogueOrchestration {
-        +handle_session_message(state, text, nickname, persona, full_memory, device_id, caps) dict
+        +handle_session_message(state, text, nickname, persona, full_memory, device_id, device_capabilities) dict
+        -_derive_avatar_state(phase, text) str
     }
     class ServerEndpoints {
-        +GET /ai/status
         +POST /session/message
         +POST /asr/transcribe
-        +build_diagnostics() dict
-        +build_policy() dict
+        +GET /diagnostics
+    }
+    class AvatarStateMachine {
+        <<frontend: frontend/avatar.js>>
+        -current: AvatarBlock
+        -idleMs: int
+        -sleepMs: int
+        +applyServerAvatar(block) void
+        +beginListening() void
+        +beginThinking() void
+        +applyError(error, kind, message) void
+        +toIdle() void
+        +toSleep() void
+        -render() void
+    }
+    class AssetManifest {
+        <<frontend: frontend/asset-manifest.js>>
+        +entries: list~dict~
+        +resolveForState(state) dict
+    }
+    class MockDeviceAdapter {
+        <<frontend: app.js>>
+        +connect() void
+        +wake(reason) void
+        +sleep() void
     }
 
-    MockHeuristicContentSafetyProvider ..|> ContentSafetyProvider
-    RateLimiter *-- TokenBucket : per (kind,scope)
-    RateLimiter *-- SlidingWindow : per (kind,scope) [P1-3]
-    RetryModule *-- CircuitBreaker : per kind
-    TokenBucket <.. RateLimiter : holds
-    SlidingWindow <.. RateLimiter : holds
-    RateLimitExceededError <|.. ValueError
-    BudgetExceededError <|.. ValueError
-    ContentSafetyViolationError <|.. ValueError
-    CircuitOpenError <|.. ValueError
-    DialogueOrchestration ..> ContentSafetyProvider : input+output
-    DialogueOrchestration ..> RateLimiter : llm
-    DialogueOrchestration ..> RetryModule : llm
-    DialogueOrchestration ..> TokenBudgetTracker : llm
-    DialogueOrchestration ..> AIMetrics : record
-    DialogueOrchestration ..> EventLog : aiServiceEvents
-    ServerEndpoints ..> DialogueOrchestration : session
-    ServerEndpoints ..> RateLimiter : asr/tts
-    ServerEndpoints ..> TokenBudgetTracker : asr/tts
-    ServerEndpoints ..> AIMetrics : /ai/status
-    ServerEndpoints ..> EventLog : /diagnostics
-    ServerEndpoints ..> ProviderStatus : is_mock source
-    ProviderStatus ..> ContentSafetyProvider : reads is_mock config
+    AvatarStateVocab ..> AvatarBlock : builds
+    DialogueOrchestration ..> AvatarStateVocab : build_avatar_state
+    DialogueOrchestration ..> AvatarBlock : embeds in response.avatar
+    ServerEndpoints ..> AvatarStateVocab : AVATAR_RENDER_MODE (diagnostics)
+    AvatarStateMachine ..> AvatarBlock : consumes / derives
+    AvatarStateMachine ..> AssetManifest : resolveForState
+    MockDeviceAdapter ..> AvatarStateMachine : delegates avatar rendering
+    AvatarStateVocab ..> AvatarStateMachine : shared state vocabulary

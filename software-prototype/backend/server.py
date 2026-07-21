@@ -62,6 +62,7 @@ from services.memory_export import MemoryExporter
 from services.persona import DEFAULT_PERSONA, PersonaNotFoundError, PersonaRegistry
 from services.policy_version import PolicyVersion
 from services.provider_status import build_provider_status
+from services.avatar_state import AVATAR_RENDER_MODE, build_avatar_error
 from services.ai_metrics import snapshot as ai_metrics_snapshot
 from services.content_safety import get_content_safety_provider
 from services.cost_control import (
@@ -978,6 +979,18 @@ def provider_runtime_error_payload(
     }
 
 
+def with_avatar_error(payload: dict[str, Any]) -> dict[str, Any]:
+    """P1-1 (zero-risk): attach a friendly ``avatar`` block to an error response.
+
+    The Stage 4 error name is mapped to an honest avatar state + neutral caption
+    via ``services.avatar_state``. This only adds a string to the payload and
+    never touches ``providers/*``, ``asr/*`` or ``tts/*``.
+    """
+    kind = payload.get("kind") or payload.get("scope") or payload.get("budget_kind")
+    payload["avatar"] = build_avatar_error(payload.get("error"), kind, payload.get("message"))
+    return payload
+
+
 def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
     status = build_provider_status()
     device_adapter_status = build_device_adapter_status()
@@ -1017,6 +1030,13 @@ def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
             "last_interaction_at": state.get("lastInteractionAt"),
             "idle_ms": SessionPhaseTracker.idle_ms(),
             "sleep_ms": SessionPhaseTracker.sleep_ms(),
+        },
+        # Stage 5 (sellable): honest disclosure that the web avatar is a
+        # placeholder. The real 3D hologram renderer is deferred (Decision
+        # Rule). This reads a single constant from services.avatar_state and
+        # never pollutes the provider layer.
+        "avatar": {
+            "render": AVATAR_RENDER_MODE,
         },
         "provider_degradation": {
             "last_event": latest_degradation(state),
@@ -1321,7 +1341,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
             provider_status = build_provider_status()
             unavailable = provider_unavailable_payload(provider_status, ["llm", "tts"])
             if unavailable:
-                json_response(self, unavailable, status=503)
+                json_response(self, with_avatar_error(unavailable), status=503)
                 return
 
             try:
@@ -1352,7 +1372,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 save_state(state)
                 json_response(
                     self,
-                    {"error": "clinical_boundary_violation", "kind": exc.kind, "message": exc.reason},
+                    with_avatar_error({"error": "clinical_boundary_violation", "kind": exc.kind, "message": exc.reason}),
                     status=422,
                 )
                 return
@@ -1361,7 +1381,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 save_state(state)
                 json_response(
                     self,
-                    {"error": "age_consent_required", "scope": exc.scope, "message": exc.message},
+                    with_avatar_error({"error": "age_consent_required", "scope": exc.scope, "message": exc.message}),
                     status=403,
                 )
                 return
@@ -1371,13 +1391,15 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 retry_after = _retry_after_seconds(exc.reset_at)
                 json_response(
                     self,
-                    {
-                        "error": "rate_limited",
-                        "kind": exc.kind,
-                        "remaining": exc.remaining,
-                        "reset_at": exc.reset_at,
-                        "message": exc.message,
-                    },
+                    with_avatar_error(
+                        {
+                            "error": "rate_limited",
+                            "kind": exc.kind,
+                            "remaining": exc.remaining,
+                            "reset_at": exc.reset_at,
+                            "message": exc.message,
+                        }
+                    ),
                     status=429,
                     extra_headers={"Retry-After": str(retry_after)},
                 )
@@ -1388,7 +1410,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 save_state(state)
                 json_response(
                     self,
-                    {"error": "budget_exceeded", "budget_kind": exc.budget_kind, "message": exc.message},
+                    with_avatar_error({"error": "budget_exceeded", "budget_kind": exc.budget_kind, "message": exc.message}),
                     status=429,
                 )
                 return
@@ -1398,7 +1420,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 save_state(state)
                 json_response(
                     self,
-                    {"error": "content_safety_violation", "kind": exc.kind, "message": exc.reason},
+                    with_avatar_error({"error": "content_safety_violation", "kind": exc.kind, "message": exc.reason}),
                     status=400,
                 )
                 return
@@ -1407,7 +1429,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 save_state(state)
                 json_response(
                     self,
-                    {"error": "circuit_open", "kind": exc.kind, "message": exc.message},
+                    with_avatar_error({"error": "circuit_open", "kind": exc.kind, "message": exc.message}),
                     status=503,
                 )
                 return
@@ -1415,7 +1437,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 # Real provider unreachable/timeout (or other runtime fault):
                 # surface 503, persist any recorded degradation, never mock.
                 save_state(state)
-                json_response(self, provider_runtime_error_payload("llm", provider_status, exc), status=503)
+                json_response(self, with_avatar_error(provider_runtime_error_payload("llm", provider_status, exc)), status=503)
                 return
             save_state(state)
             json_response(self, response)
@@ -1425,7 +1447,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
             provider_status = build_provider_status()
             unavailable = provider_unavailable_payload(provider_status, ["asr", "llm", "tts"])
             if unavailable:
-                json_response(self, unavailable, status=503)
+                json_response(self, with_avatar_error(unavailable), status=503)
                 return
             try:
                 status, response = handle_voice_message(state, body)
@@ -1446,7 +1468,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 save_state(state)
                 json_response(
                     self,
-                    {"error": "clinical_boundary_violation", "kind": exc.kind, "message": exc.reason},
+                    with_avatar_error({"error": "clinical_boundary_violation", "kind": exc.kind, "message": exc.reason}),
                     status=422,
                 )
                 return
@@ -1455,7 +1477,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 save_state(state)
                 json_response(
                     self,
-                    {"error": "age_consent_required", "scope": exc.scope, "message": exc.message},
+                    with_avatar_error({"error": "age_consent_required", "scope": exc.scope, "message": exc.message}),
                     status=403,
                 )
                 return
@@ -1465,13 +1487,15 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 retry_after = _retry_after_seconds(exc.reset_at)
                 json_response(
                     self,
-                    {
-                        "error": "rate_limited",
-                        "kind": exc.kind,
-                        "remaining": exc.remaining,
-                        "reset_at": exc.reset_at,
-                        "message": exc.message,
-                    },
+                    with_avatar_error(
+                        {
+                            "error": "rate_limited",
+                            "kind": exc.kind,
+                            "remaining": exc.remaining,
+                            "reset_at": exc.reset_at,
+                            "message": exc.message,
+                        }
+                    ),
                     status=429,
                     extra_headers={"Retry-After": str(retry_after)},
                 )
@@ -1482,7 +1506,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 save_state(state)
                 json_response(
                     self,
-                    {"error": "budget_exceeded", "budget_kind": exc.budget_kind, "message": exc.message},
+                    with_avatar_error({"error": "budget_exceeded", "budget_kind": exc.budget_kind, "message": exc.message}),
                     status=429,
                 )
                 return
@@ -1492,7 +1516,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 save_state(state)
                 json_response(
                     self,
-                    {"error": "content_safety_violation", "kind": exc.kind, "message": exc.reason},
+                    with_avatar_error({"error": "content_safety_violation", "kind": exc.kind, "message": exc.reason}),
                     status=400,
                 )
                 return
@@ -1501,7 +1525,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 save_state(state)
                 json_response(
                     self,
-                    {"error": "circuit_open", "kind": exc.kind, "message": exc.message},
+                    with_avatar_error({"error": "circuit_open", "kind": exc.kind, "message": exc.message}),
                     status=503,
                 )
                 return
@@ -1509,7 +1533,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 # Real provider unreachable/timeout (or other runtime fault):
                 # surface 503, persist any recorded degradation, never mock.
                 save_state(state)
-                json_response(self, provider_runtime_error_payload("llm", provider_status, exc), status=503)
+                json_response(self, with_avatar_error(provider_runtime_error_payload("llm", provider_status, exc)), status=503)
                 return
             save_state(state)
             json_response(self, response, status=status)

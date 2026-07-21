@@ -19,7 +19,22 @@ MAX_COMMAND_TTL_MS = 300000
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_COMMAND_ATTEMPTS = 10
 ALLOWED_COMMAND_TYPES = {"avatar_state", "audio_tts", "reminder_sync"}
-ALLOWED_AVATAR_STATES = {"idle", "listening", "thinking", "speaking", "sleeping", "offline", "error", "waking"}
+# Single source of truth = the 9-state avatar vocabulary shared with the web
+# frontend (services.avatar_state.AVATAR_STATES / frontend avatar.js). The
+# legacy ``offline`` value is no longer produced: backend-unreachable is mapped
+# to ``error`` on both the web and device channels. ``homecoming`` / ``blocked``
+# are added for the Stage 5 avatar content pipeline.
+ALLOWED_AVATAR_STATES = {
+    "idle",
+    "listening",
+    "thinking",
+    "speaking",
+    "waking",
+    "homecoming",
+    "sleeping",
+    "error",
+    "blocked",
+}
 ALLOWED_EMOTIONS = {"neutral", "friendly", "surprised", "calm", "focused", "happy"}
 ALLOWED_ACTIONS = {"idle", "idle_talk", "wake_and_wave", "listen", "confirm", "explain", "wave"}
 ALLOWED_AUDIO_MODES = {"mock", "url", "base64"}

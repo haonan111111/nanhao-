@@ -30,6 +30,7 @@ from itertools import count
 from typing import Any
 
 from services.ai_metrics import record_error, record_request, record_tokens
+from services.avatar_state import build_avatar_state
 from services.clinical_guard import ClinicalGuard
 from services.consent_ledger import ConsentLedger, ConsentScope
 from services.content_safety import (
@@ -220,6 +221,26 @@ def build_device_commands(
     return commands
 
 
+def _derive_avatar_state(phase: str, text: str) -> str:
+    """Derive the authoritative terminal avatar state from phase + text.
+
+    - A message arriving while the session is ``idle``/``sleeping`` and matching
+      the homecoming hook returns ``"homecoming"`` (rise + wave; provider
+      text/action are kept untouched).
+    - A message arriving while ``idle``/``sleeping`` (no homecoming) returns
+      ``"waking"``.
+    - Otherwise returns ``"speaking"``.
+
+    The web ``avatar.state`` and the device ``avatar_state`` command are built
+    from the same value, so both channels stay in lockstep.
+    """
+    if phase in ("idle", "sleeping"):
+        if HOME_RE.search(text):
+            return "homecoming"
+        return "waking"
+    return "speaking"
+
+
 def queue_device_commands(
     state: dict[str, Any],
     request_id: str,
@@ -267,7 +288,17 @@ def build_session_response(
     skipped_device_commands: list[dict[str, Any]],
     device: dict[str, Any],
     state: dict[str, Any],
+    avatar_state: str = "speaking",
 ) -> dict[str, Any]:
+    # The top-level ``avatar`` block is the single source of truth shared with
+    # the device ``avatar_state`` command (web and device channels stay in
+    # lockstep). Its ``state`` value equals the device command payload state.
+    avatar = build_avatar_state(
+        state=avatar_state,
+        emotion=reply["emotion"],
+        action=reply["action"],
+        reason=None,
+    )
     return {
         "schema_version": SCHEMA_VERSION,
         "request_id": request_id,
@@ -280,6 +311,7 @@ def build_session_response(
             "action": reply["action"],
             "safety": build_safety(persona),
         },
+        "avatar": avatar,
         "memory_ops": memory_ops,
         "tool_calls": tool_calls,
         "device_commands": device_commands,
@@ -529,23 +561,22 @@ def handle_session_message(
         )
 
     # Session lifecycle: a message arriving while the session is idle/sleeping
-    # forces a wake. This layer (not the provider) injects the waking avatar
-    # state and a lightweight greeting. Homecoming keeps the provider text/action
-    # untouched; other intents keep their semantic action (listen/confirm) and
-    # only gain the waking state + greeting.
-    avatar_state = "speaking"
-    if phase in ("idle", "sleeping"):
-        avatar_state = "waking"
-        if not HOME_RE.search(text):
-            reply["text"] = profile.wake_greeting_normal + reply["text"]
-            reply["tts_text"] = profile.wake_greeting_normal + reply["tts_text"]
-            intent = reply.get("intent")
-            if intent == "emotional_support":
-                reply["action"] = "listen"
-            elif intent == "reminder":
-                reply["action"] = "confirm"
-            else:
-                reply["action"] = "wake_and_wave"
+    # forces a wake. This layer (not the provider) derives the authoritative
+    # terminal avatar state via ``_derive_avatar_state``. For a plain wake the
+    # reply gains a lightweight greeting + semantic action; for homecoming the
+    # provider text/action are kept untouched (just the rise + wave visual).
+    avatar_state = _derive_avatar_state(phase, text)
+    if avatar_state == "waking":
+        reply["text"] = profile.wake_greeting_normal + reply["text"]
+        reply["tts_text"] = profile.wake_greeting_normal + reply["tts_text"]
+        intent = reply.get("intent")
+        if intent == "emotional_support":
+            reply["action"] = "listen"
+        elif intent == "reminder":
+            reply["action"] = "confirm"
+        else:
+            reply["action"] = "wake_and_wave"
+    # homecoming: keep provider text/action untouched.
 
     candidate_device_commands = build_device_commands(
         reply, state.get("reminders", []), audio, avatar_state=avatar_state
@@ -577,6 +608,7 @@ def handle_session_message(
         skipped_device_commands=skipped_device_commands,
         device={"id": device_id, "capabilities": device_capabilities},
         state=state,
+        avatar_state=avatar_state,
     )
 
 

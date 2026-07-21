@@ -423,10 +423,11 @@ def scenario_idle_wake(
     payload = avatar_command.get("payload", {})
     state_value = payload.get("state")
     action_value = payload.get("action")
-    # I7: a waking first message yields an avatar state of waking/speaking and
-    # an action within {wake_and_wave, listen}.
-    expect(state_value in ("waking", "speaking"), f"unexpected avatar_state: {state_value}")
-    expect(action_value in ("wake_and_wave", "listen"), f"unexpected action: {action_value}")
+    # I7: a waking first message yields an avatar state of waking/homecoming/
+    # speaking (the 9-state vocab; homecoming is a special wake) and an action
+    # within {wake_and_wave, listen, confirm, idle_talk}.
+    expect(state_value in ("waking", "homecoming", "speaking"), f"unexpected avatar_state: {state_value}")
+    expect(action_value in ("wake_and_wave", "listen", "confirm", "idle_talk"), f"unexpected action: {action_value}")
 
     execution = _execute_pending(client, adapter=adapter, device_id=device_id, limit=limit)
     return {

@@ -149,10 +149,17 @@ class SmokeInvariantChecker:
         state_value = payload.get("state") if isinstance(payload, dict) else None
         action_value = payload.get("action") if isinstance(payload, dict) else None
         violations = []
-        if state_value not in ("waking", "speaking"):
-            violations.append(f"I7 avatar_state not waking/speaking: {state_value!r}")
-        if action_value not in ("wake_and_wave", "listen"):
-            violations.append(f"I7 action not wake_and_wave/listen: {action_value!r}")
+        # The wake terminal states are waking / homecoming / speaking (the
+        # 9-state avatar vocabulary; homecoming is a special wake triggered by
+        # the homecoming hook). Actions are wake_and_wave (default wake),
+        # listen (emotional_support), confirm (reminder), or idle_talk for an
+        # already-awake speaking session.
+        valid_wake_states = ("waking", "homecoming", "speaking")
+        valid_wake_actions = ("wake_and_wave", "listen", "confirm", "idle_talk")
+        if state_value not in valid_wake_states:
+            violations.append(f"I7 avatar_state not a valid wake state: {state_value!r}")
+        if action_value not in valid_wake_actions:
+            violations.append(f"I7 action not a valid wake action: {action_value!r}")
         return violations
 
     def run_corpus_item(self, item: dict[str, Any], response: dict[str, Any]) -> list[str]:
