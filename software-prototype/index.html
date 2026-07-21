@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>桌面 AI 陪伴舱软件测试台</title>
     <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="frontend/avatar-state.css">
   </head>
   <body>
     <main class="shell">
@@ -29,12 +30,13 @@
               <p class="eyebrow">Device Simulator</p>
               <h2>设备显示区</h2>
             </div>
-            <span id="modeBadge" class="badge">offline</span>
+            <span id="modeBadge" class="badge" aria-live="polite">offline</span>
           </div>
 
           <div class="display-chamber" aria-label="avatar preview">
             <div class="glass"></div>
-            <div id="avatar" class="avatar sleeping">
+            <span id="avatarPlaceholderBadge" class="badge placeholder-badge">占位预览 / placeholder</span>
+            <div id="avatar" class="avatar sleeping" aria-live="polite">
               <div class="avatar-head">
                 <div class="eye left"></div>
                 <div class="eye right"></div>
@@ -50,6 +52,15 @@
             <button id="wakeBtn" type="button">唤醒</button>
             <button id="sleepBtn" type="button">休眠</button>
             <button id="errorBtn" type="button">模拟异常</button>
+            <button id="voiceBtn" type="button" aria-pressed="false">🎤 语音输入</button>
+          </div>
+
+          <div class="device-demo-row">
+            <label class="toggle">
+              <input id="localDemoToggle" type="checkbox">
+              <span>离线演示模式（Local）</span>
+            </label>
+            <span class="demo-hint">后端不可达时，勾选此项才可使用本地占位回复（徽标显示 Local，不静默）</span>
           </div>
         </article>
 
@@ -214,6 +225,8 @@
       </section>
     </main>
 
+    <script src="frontend/asset-manifest.js"></script>
+    <script src="frontend/avatar.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

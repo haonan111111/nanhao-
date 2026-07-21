@@ -3,6 +3,8 @@ const API_BASE = window.location.protocol === "file:" ? "http://127.0.0.1:8787" 
 const state = {
   connected: false,
   backendOnline: false,
+  localDemoMode: false,
+  inputMode: "text", // "text" | "voice"
   mode: "offline",
   battery: 86,
   temperature: 36,
@@ -21,10 +23,13 @@ const state = {
 
 const els = {
   avatar: document.querySelector("#avatar"),
+  avatarPlaceholderBadge: document.querySelector("#avatarPlaceholderBadge"),
   bootBtn: document.querySelector("#bootBtn"),
   wakeBtn: document.querySelector("#wakeBtn"),
   sleepBtn: document.querySelector("#sleepBtn"),
   errorBtn: document.querySelector("#errorBtn"),
+  voiceBtn: document.querySelector("#voiceBtn"),
+  localDemoToggle: document.querySelector("#localDemoToggle"),
   modeBadge: document.querySelector("#modeBadge"),
   caption: document.querySelector("#caption"),
   connectionDot: document.querySelector("#connectionDot"),
@@ -53,11 +58,23 @@ const els = {
   clearLogBtn: document.querySelector("#clearLogBtn"),
 };
 
+// The avatar state machine is the single source of truth for the visual state.
+// It only renders the shared 9-state vocabulary and never invents its own.
+const avatar = new AvatarStateMachine({
+  avatarEl: els.avatar,
+  captionEl: els.caption,
+  idleMs: 60000,
+  sleepMs: 300000,
+});
+
 class MockDeviceAdapter {
   async connect() {
     await wait(250);
     state.connected = true;
-    state.mode = "idle";
+    // Resolves backend reachability + syncs diagnostics (which feeds the
+    // avatar idle/sleep thresholds). The avatar state is driven by the server.
+    await checkBackend();
+    avatar.toIdle();
     await postDeviceEvent("device.connected", "设备已连接，进入待机状态");
     logEvent("device.connected", "设备已连接，进入待机状态");
     render();
@@ -67,31 +84,31 @@ class MockDeviceAdapter {
     if (!state.connected) {
       await this.connect();
     }
-    state.mode = "awake";
-    await postDeviceEvent("device.wake", `设备唤醒：${reason}`);
+    avatar.toIdle();
+    postDeviceEvent("device.wake", `设备唤醒：${reason}`);
     logEvent("device.wake", `设备唤醒：${reason}`);
     render();
   }
 
   sleep() {
-    state.mode = "sleeping";
+    avatar.toSleep();
     postDeviceEvent("device.sleep", "设备进入休眠");
     logEvent("device.sleep", "设备进入休眠");
     render();
   }
 
+  // Kept for backward-compatible call sites. The speaking visual is otherwise
+  // driven by the server ``avatar`` block via applyServerAvatar.
   showSpeaking(text) {
-    state.mode = "speaking";
-    postDeviceEvent("device.speaking", text);
-    logEvent("device.speaking", text);
-    render(text);
+    avatar.applyServerAvatar({ state: "speaking", emotion: "friendly", action: "idle_talk", reason: null });
+    render();
   }
 
+  // A user-initiated demonstration of the error visual (honestly labelled).
   showError(message) {
-    state.mode = "error";
-    postDeviceEvent("device.error", message);
+    avatar.applyError("provider_not_ready", "demo");
     logEvent("device.error", message);
-    render(message);
+    render();
   }
 }
 
@@ -110,14 +127,42 @@ function logEvent(type, detail) {
   state.logs = state.logs.slice(0, 40);
 }
 
-function render(captionOverride) {
+function avatarStateLabel(stateName) {
+  const labels = {
+    idle: "idle 待机",
+    sleeping: "sleeping 休眠",
+    speaking: "speaking 说话",
+    listening: "listening 听写",
+    thinking: "thinking 思考",
+    waking: "waking 唤醒",
+    homecoming: "homecoming 回家",
+    error: "error 降级",
+    blocked: "blocked 拦截",
+  };
+  return labels[stateName] || stateName;
+}
+
+function connectionLabel() {
+  // Honest connection badge: it always reflects Local/offline. A reachable
+  // backend shows "Local · API"; an unreachable one shows "Local only" /
+  // "Local 演示". It never claims a real/cloud service connection.
+  if (!state.connected) {
+    if (state.backendOnline) return "Local · API ready";
+    return state.localDemoMode ? "Local 演示" : "Local only";
+  }
+  if (state.backendOnline) return `Local · 已连接 ${state.battery}% · API`;
+  return state.localDemoMode ? `Local · ${state.battery}% · 演示` : `Local · ${state.battery}% · only`;
+}
+
+// Render the surrounding panels. The avatar element's class + caption are
+// owned by the AvatarStateMachine (avatar.render()), so we just trigger it.
+function render() {
   els.connectionDot.classList.toggle("connected", state.connected);
-  els.connectionLabel.textContent = state.connected
-    ? `已连接 · ${state.battery}% · ${state.backendOnline ? "API" : "Local"}`
-    : `未连接 · ${state.backendOnline ? "API ready" : "Local only"}`;
-  els.modeBadge.textContent = state.mode;
-  els.avatar.className = `avatar ${avatarClassForMode(state.mode)}`;
-  els.caption.textContent = captionOverride || captionForMode(state.mode);
+  els.connectionLabel.textContent = connectionLabel();
+  els.modeBadge.textContent = avatarStateLabel(avatar.current.state);
+  if (typeof avatar !== "undefined") {
+    avatar.render();
+  }
 
   els.fullMemoryStatus.textContent = state.fullMemory
     ? `已开启。完整历史由后端或本地状态保存，用户可随时关闭。`
@@ -154,6 +199,7 @@ function renderDiagnostics() {
   const deviceAdapter = diagnostics.device_adapter_readiness || {};
   const counts = diagnostics.counts || {};
   const session = diagnostics.session || {};
+  const avatarBlock = diagnostics.avatar || {};
   const adapterMissing = deviceAdapter.missing_config?.length
     ? ` missing_config=${deviceAdapter.missing_config.join(", ")}`
     : "";
@@ -165,7 +211,11 @@ function renderDiagnostics() {
     ["Queue", `${counts.pending_device_commands ?? 0} pending / ${counts.device_command_acks ?? 0} ack`],
     ["Events", `${counts.device_events ?? 0} device event(s)`],
     ["Memory", `${counts.summary_memory ?? 0} summary / full history ${diagnostics.state?.full_history_enabled ? "on" : "off"}`],
-    ["Session", `会话 ${session.persona ?? "-"} · 相位 ${session.session_phase ?? "-"} · idle ${session.idle_ms ?? 0}ms / sleep ${session.sleep_ms ?? 0}ms`],
+    [
+      "Session",
+      `会话 ${session.persona ?? "-"} · 相位 ${session.session_phase ?? "-"} · idle ${session.idle_ms ?? 0}ms / sleep ${session.sleep_ms ?? 0}ms`,
+    ],
+    ["Avatar render", `${avatarBlock.render || "unknown"}`],
   ]
     .map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`)
     .join("");
@@ -234,25 +284,6 @@ function renderPolicy() {
     .join("");
 }
 
-function avatarClassForMode(mode) {
-  if (mode === "sleeping" || mode === "offline") return "sleeping";
-  if (mode === "speaking") return "speaking";
-  if (mode === "error") return "error";
-  return "";
-}
-
-function captionForMode(mode) {
-  const captions = {
-    offline: "等待设备连接",
-    idle: "待机中：角色在舱内保持轻微呼吸动画",
-    awake: "已醒来：等待用户说话",
-    sleeping: "已休眠：保留低功耗待机",
-    speaking: "正在说话",
-    error: "设备异常：等待恢复",
-  };
-  return captions[mode] || "未知状态";
-}
-
 function escapeHtml(value) {
   return String(value)
     .replaceAll("&", "&amp;")
@@ -271,13 +302,31 @@ function addMessage(role, text) {
   els.chatLog.scrollTop = els.chatLog.scrollHeight;
 }
 
+function addSystemMessage(text) {
+  const message = document.createElement("div");
+  message.className = "message system";
+  message.innerHTML = `<small>系统</small>${escapeHtml(text)}`;
+  els.chatLog.appendChild(message);
+  els.chatLog.scrollTop = els.chatLog.scrollHeight;
+}
+
 async function apiFetch(path, options = {}) {
   const response = await fetch(`${API_BASE}${path}`, {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
   if (!response.ok) {
-    throw new Error(`API ${path} failed with ${response.status}`);
+    // Surface the HTTP error (with body) so the caller can map it honestly.
+    let body = {};
+    try {
+      body = await response.json();
+    } catch (_err) {
+      // non-JSON error body; keep body empty
+    }
+    const error = new Error(`API ${path} failed with ${response.status}`);
+    error.status = response.status;
+    error.body = body;
+    throw error;
   }
   return response.json();
 }
@@ -290,7 +339,9 @@ async function checkBackend() {
     await syncBackendState();
   } catch {
     state.backendOnline = false;
-    logEvent("api.offline", "未连接后端，使用浏览器本地模拟");
+    // No silent local mock: only the explicit "离线演示模式" toggle may use a
+    // local placeholder, and the connection badge always shows Local/offline.
+    logEvent("api.offline", "未连接后端；仅离线演示模式可使用本地占位");
   }
   render();
 }
@@ -315,6 +366,11 @@ async function syncDiagnostics() {
   if (!state.backendOnline) return;
   try {
     state.diagnostics = await apiFetch("/diagnostics");
+    // Reuse the server-declared idle/sleep thresholds (never hardcode them).
+    if (state.diagnostics && state.diagnostics.session) {
+      const sess = state.diagnostics.session;
+      avatar.setThresholds(sess.idle_ms, sess.sleep_ms);
+    }
   } catch (error) {
     logEvent("diagnostics.error", error.message);
   }
@@ -350,63 +406,122 @@ async function postDeviceEvent(type, detail) {
   }
 }
 
-async function requestAiReply(text) {
-  if (!state.backendOnline) {
-    maybeCaptureReminder(text);
-    maybeUpdateMemory(text);
-    return {
-      reply: mockAiReply(text),
-      memory_ops: [],
-      tool_calls: [],
-      device_commands: [],
-      source: "local",
-    };
+// Honest send: typing -> /session/message; voice -> /asr/transcribe (listening)
+// then /session/message (thinking). A non-2xx HTTP response is mapped to
+// error/blocked with a neutral caption and NEVER falls back to a local mock.
+async function sendText(inputMode, text) {
+  const nickname = els.nicknameInput.value.trim() || "主人";
+  const persona = els.personaSelect.value;
+
+  if (state.backendOnline) {
+    try {
+      let finalText = text;
+      if (inputMode === "voice") {
+        // Frontend-derived intermediate state: ASR listening in progress.
+        avatar.beginListening();
+        const asr = await apiFetch("/asr/transcribe", {
+          method: "POST",
+          body: JSON.stringify({
+            text: finalText,
+            language: "zh-CN",
+            audio_format: "mock",
+            nickname,
+            persona,
+          }),
+        });
+        finalText = (asr.transcript && asr.transcript.text) ? asr.transcript.text : finalText;
+      }
+      // Frontend-derived intermediate state: LLM thinking in progress.
+      avatar.beginThinking();
+      const payload = await apiFetch("/session/message", {
+        method: "POST",
+        body: JSON.stringify({
+          text: finalText,
+          nickname,
+          persona,
+          fullMemory: state.fullMemory,
+        }),
+      });
+      syncSessionState(payload);
+      // Terminal state is authoritative from the backend avatar block.
+      avatar.applyServerAvatar(payload.avatar);
+      await syncDiagnostics();
+      await syncPolicy();
+      await syncProviderStatus();
+      return {
+        reply: payload.reply,
+        memory_ops: payload.memory_ops || [],
+        tool_calls: payload.tool_calls || [],
+        device_commands: payload.device_commands || [],
+        source: payload.asr ? "api_voice" : "api",
+        request_id: payload.request_id,
+        asr_request_id: payload.asr?.request_id,
+      };
+    } catch (err) {
+      if (err && typeof err.status === "number") {
+        // Non-2xx HTTP response received -> honest error/blocked mapping.
+        // NEVER call a local mock (P0-5 hard requirement).
+        const body = err.body || {};
+        avatar.applyError(body.error, body.kind, body.message);
+        const mapped =
+          typeof mapErrorToAvatarState !== "undefined"
+            ? mapErrorToAvatarState(body.error, body.kind)
+            : null;
+        const caption = mapped ? mapped.reason : "服务暂时不可用，请稍后再试";
+        addSystemMessage(caption);
+        logEvent("api.error", `${body.error || "?"} / ${body.kind || "?"}`);
+      } else {
+        // Network failure: no HTTP response at all (backend unreachable).
+        state.backendOnline = false;
+        if (state.localDemoMode) {
+          logEvent("api.offline.demo", "无后端，使用本地离线演示（Local）");
+          return localMockResult(text);
+        }
+        avatar.toOffline();
+        addSystemMessage("后端未连接。开启「离线演示模式」可使用本地占位回复。");
+        logEvent("api.offline", "后端不可达");
+      }
+      return null;
+    }
   }
 
-  try {
-    const payload = await apiFetch("/session/voice-message", {
-      method: "POST",
-      body: JSON.stringify({
-        text,
-        language: "zh-CN",
-        audio_format: "mock",
-        nickname: els.nicknameInput.value.trim() || "主人",
-        persona: els.personaSelect.value,
-        fullMemory: state.fullMemory,
-      }),
-    });
-    const sessionPayload = payload.session || payload;
-    if (sessionPayload.state) {
-      state.summaryMemory = sessionPayload.state.summary_memory || state.summaryMemory;
-      state.reminders = sessionPayload.state.reminders || state.reminders;
-      state.fullMemory = Boolean(sessionPayload.state.full_history_enabled);
-      els.fullMemoryToggle.checked = state.fullMemory;
-    }
-    await syncDiagnostics();
-    await syncPolicy();
-    await syncProviderStatus();
-    return {
-      reply: sessionPayload.reply,
-      memory_ops: sessionPayload.memory_ops || [],
-      tool_calls: sessionPayload.tool_calls || [],
-      device_commands: sessionPayload.device_commands || [],
-      source: payload.asr ? "api_voice" : "api",
-      request_id: sessionPayload.request_id,
-      asr_request_id: payload.asr?.request_id,
-    };
-  } catch (error) {
-    state.backendOnline = false;
-    logEvent("api.fallback", error.message);
-    maybeCaptureReminder(text);
-    maybeUpdateMemory(text);
-    return {
-      reply: mockAiReply(text),
-      memory_ops: [],
-      tool_calls: [],
-      device_commands: [],
-      source: "local",
-    };
+  // No backend reachable at all.
+  if (state.localDemoMode) {
+    return localMockResult(text);
   }
+  avatar.toOffline();
+  addSystemMessage("后端未连接。开启「离线演示模式」可使用本地占位回复。");
+  return null;
+}
+
+function syncSessionState(payload) {
+  if (payload.state) {
+    state.summaryMemory = payload.state.summary_memory || state.summaryMemory;
+    state.reminders = payload.state.reminders || state.reminders;
+    state.fullMemory = Boolean(payload.state.full_history_enabled);
+    els.fullMemoryToggle.checked = state.fullMemory;
+  }
+}
+
+// Local placeholder used ONLY in the explicit offline demo mode. The connection
+// badge already shows Local, so this is never silent.
+function localMockResult(text) {
+  maybeCaptureReminder(text);
+  maybeUpdateMemory(text);
+  const reply = mockAiReply(text);
+  avatar.applyServerAvatar({
+    state: reply.intent === "homecoming" ? "homecoming" : "speaking",
+    emotion: reply.emotion,
+    action: reply.action,
+    reason: null,
+  });
+  return {
+    reply,
+    memory_ops: [],
+    tool_calls: [],
+    device_commands: [],
+    source: "local",
+  };
 }
 
 async function handleUserMessage(text) {
@@ -420,14 +535,16 @@ async function handleUserMessage(text) {
     await device.connect();
   }
 
-  await device.wake("user input");
-  await wait(180);
-  const result = await requestAiReply(text);
+  const result = await sendText(state.inputMode, text);
   const latency = Math.round(performance.now() - startedAt);
   els.latencyBadge.textContent = `${latency} ms`;
 
+  if (!result) {
+    render();
+    return;
+  }
+
   addMessage("ai", result.reply.text);
-  device.showSpeaking(result.reply.display_text || result.reply.text);
   logEvent("llm.reply", `${result.reply.intent} / ${result.reply.emotion} / ${result.source}`);
   if (result.device_commands?.length) {
     logEvent("device.commands", `${result.device_commands.length} command(s) from protocol`);
@@ -438,18 +555,19 @@ async function handleUserMessage(text) {
   if (result.memory_ops?.length) {
     logEvent("memory.ops", `${result.memory_ops.length} memory op(s) from protocol`);
   }
-  logEvent("tts.simulated", "已生成模拟语音输出");
-
   if (state.fullMemory && result.source === "local") {
     state.fullHistory.push({ user: text, ai: result.reply.text, time: new Date().toISOString() });
   }
 
-  render(result.reply.display_text || result.reply.text);
-  await wait(1100);
-  if (state.mode === "speaking") {
-    state.mode = "awake";
-    render();
+  // Speaking animation duration estimated from the display text length.
+  const displayText = result.reply.display_text || result.reply.text || "";
+  const speakMs = Math.min(6000, Math.max(1200, displayText.length * 90));
+  await wait(speakMs);
+  // Return to idle (or stay in error/blocked/offline which must persist).
+  if (["speaking", "waking", "homecoming"].includes(avatar.current.state)) {
+    avatar.toIdle();
   }
+  render();
 }
 
 function mockAiReply(text) {
@@ -542,6 +660,20 @@ els.wakeBtn.addEventListener("click", () => device.wake("manual button"));
 els.sleepBtn.addEventListener("click", () => device.sleep());
 els.errorBtn.addEventListener("click", () => device.showError("模拟显示模组断连或温度过高"));
 
+els.voiceBtn.addEventListener("click", () => {
+  state.inputMode = state.inputMode === "voice" ? "text" : "voice";
+  const active = state.inputMode === "voice";
+  els.voiceBtn.setAttribute("aria-pressed", active ? "true" : "false");
+  els.voiceBtn.classList.toggle("active", active);
+  logEvent("input.mode", active ? "语音输入模式（前置 /asr/transcribe）" : "打字输入模式");
+});
+
+els.localDemoToggle.addEventListener("change", () => {
+  state.localDemoMode = els.localDemoToggle.checked;
+  logEvent("demo.mode", state.localDemoMode ? "开启离线演示（Local）" : "关闭离线演示");
+  render();
+});
+
 els.chatForm.addEventListener("submit", (event) => {
   event.preventDefault();
   const text = els.messageInput.value.trim();
@@ -591,8 +723,11 @@ els.reminderForm.addEventListener("submit", async (event) => {
       state.reminders.unshift({ id: `local-${Date.now()}`, time, text });
       logEvent("api.fallback", error.message);
     }
+  } else if (state.localDemoMode) {
+    state.reminders.unshift({ id: `local-${Date.now()}`, time, text });
   } else {
     state.reminders.unshift({ id: `local-${Date.now()}`, time, text });
+    logEvent("reminder.local", "无后端，本地暂存提醒");
   }
 
   logEvent("tool.reminder.created", `${time} / ${text}`);

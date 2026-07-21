@@ -188,18 +188,9 @@ select option {
   transition: transform 240ms ease, opacity 240ms ease;
 }
 
-.avatar.sleeping {
-  opacity: 0.45;
-  transform: translateY(20px) scale(0.92);
-}
-
-.avatar.speaking {
-  transform: translateY(-4px) scale(1.02);
-}
-
-.avatar.error {
-  filter: drop-shadow(0 0 28px rgba(255, 107, 107, 0.65));
-}
+/* State-specific visuals (idle/speaking/listening/thinking/waking/homecoming/
+   sleeping/error/blocked) live in frontend/avatar-state.css so the web and
+   device channels share one source of truth. Only the base layout stays here. */
 
 .avatar-head {
   position: absolute;
@@ -247,12 +238,6 @@ select option {
   border-bottom: 3px solid #09111c;
 }
 
-.speaking .mouth {
-  height: 14px;
-  border: 3px solid #09111c;
-  border-top: 0;
-}
-
 .caption {
   position: absolute;
   left: 16px;
@@ -272,6 +257,49 @@ select option {
   grid-template-columns: repeat(4, 1fr);
   gap: 8px;
   margin-top: 12px;
+}
+
+/* Stage 5 (sellable): placeholder disclosure + offline demo + state machine UI. */
+.placeholder-badge {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  border-color: rgba(255, 209, 102, 0.5);
+  color: var(--amber);
+  background: rgba(255, 209, 102, 0.12);
+}
+
+.device-demo-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.demo-hint {
+  color: var(--muted);
+  font-size: 12px;
+  flex: 1 1 200px;
+}
+
+#voiceBtn.active {
+  border-color: var(--cyan);
+  background: rgba(64, 217, 255, 0.28);
+  box-shadow: 0 0 12px rgba(64, 217, 255, 0.4);
+}
+
+.message.system {
+  align-self: stretch;
+  background: rgba(255, 209, 102, 0.1);
+  border-color: rgba(255, 209, 102, 0.4);
+}
+
+.message.system small {
+  color: var(--amber);
 }
 
 .chat-log {
