@@ -1,0 +1,285 @@
+/* Stage 6 (sellable) UX control styles: wizard, settings, delete modal,
+   honest-disclosure badges, danger actions, focus ring. Reuses the dark theme
+   variables defined in styles.css. No new color tokens. */
+
+/* --- Hero: settings entry + local badge row --- */
+.hero-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.settings-entry {
+  border-color: rgba(64, 217, 255, 0.5);
+  background: rgba(64, 217, 255, 0.14);
+}
+
+/* --- Overlays (wizard / settings / delete modal) --- */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 6, 11, 0.72);
+  backdrop-filter: blur(2px);
+  padding: 24px;
+}
+
+.overlay[hidden] {
+  display: none;
+}
+
+.wizard-card,
+.settings-card,
+.modal-card {
+  width: min(640px, 100%);
+  max-height: 90vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(21, 30, 45, 0.98), rgba(12, 17, 26, 0.98));
+  padding: 24px;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.5);
+}
+
+.wizard-card h2,
+.settings-card h2,
+.modal-card h2 {
+  margin: 0 0 16px;
+}
+
+.wizard-step {
+  min-height: 120px;
+}
+
+.wizard-step-body p,
+.wizard-step-body ul {
+  color: var(--text);
+  line-height: 1.6;
+}
+
+.wizard-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+  color: var(--text);
+}
+
+.wizard-hint {
+  color: var(--amber);
+  font-size: 13px;
+  min-height: 18px;
+}
+
+.wizard-nav {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+button.primary {
+  border-color: var(--cyan);
+  background: rgba(64, 217, 255, 0.28);
+}
+
+button.danger {
+  border-color: var(--red);
+  background: rgba(255, 107, 107, 0.16);
+  color: #ffd5d5;
+}
+
+button.danger:hover {
+  background: rgba(255, 107, 107, 0.28);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* --- Settings panel --- */
+.settings-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.settings-header h2 {
+  margin: 0;
+  flex: 1;
+}
+
+.settings-body {
+  display: grid;
+  gap: 14px;
+}
+
+.settings-section {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.settings-section h3 {
+  margin: 0 0 10px;
+  font-size: 16px;
+}
+
+.settings-section .kv {
+  margin: 4px 0;
+  color: var(--muted);
+}
+
+.settings-section .kv strong {
+  color: var(--text);
+}
+
+.settings-about summary {
+  cursor: pointer;
+  font-size: 16px;
+  color: var(--text);
+}
+
+.memory-control-row {
+  display: grid;
+  gap: 8px;
+}
+
+.memory-toggle {
+  font-size: 15px;
+  color: var(--text);
+}
+
+.memory-status,
+.memory-consent {
+  margin: 0;
+  color: var(--muted);
+}
+
+.memory-honest {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.data-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.device-mount {
+  margin-top: 8px;
+}
+
+/* --- Honest disclosure badges (single source: DisclosureHelper) --- */
+.disclosure-provider,
+.disclosure-device {
+  display: grid;
+  gap: 8px;
+}
+
+.disclosure-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+
+.disclosure-kind {
+  font-weight: 700;
+  color: var(--text);
+  min-width: 64px;
+}
+
+.disclosure-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.disclosure-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.disclosure-warn {
+  color: var(--amber);
+}
+
+.disclosure-real {
+  color: var(--green);
+}
+
+.disclosure-mock {
+  color: var(--cyan);
+}
+
+.badge.disclosure-mock,
+.badge.disclosure-real {
+  white-space: normal;
+}
+
+.disclosure-empty {
+  color: var(--muted);
+}
+
+/* --- Delete modal --- */
+.delete-scope {
+  color: var(--muted);
+}
+
+.delete-export {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 12px 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  color: var(--text);
+}
+
+.delete-export legend {
+  color: var(--muted);
+  padding: 0 6px;
+}
+
+.delete-confirm-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text);
+  margin-bottom: 12px;
+}
+
+.modal-nav {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* --- Accessibility: visible focus ring (T8) --- */
+.overlay:focus,
+.settings-entry:focus,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}

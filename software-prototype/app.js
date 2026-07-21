@@ -18,6 +18,8 @@ const state = {
   diagnostics: null,
   policy: null,
   providerStatus: null,
+  consents: null, // Stage 6 (T1): GET /consents summary
+  deviceTrust: null, // Stage 6 (T6): GET /device/trust summary
   logs: [],
 };
 
@@ -357,6 +359,7 @@ async function syncBackendState() {
   state.fullMemory = Boolean(fullHistory.enabled);
   state.reminders = reminders.items || [];
   els.fullMemoryToggle.checked = state.fullMemory;
+  await syncConsents();
   await syncDiagnostics();
   await syncPolicy();
   await syncProviderStatus();
@@ -391,6 +394,15 @@ async function syncProviderStatus() {
     state.providerStatus = await apiFetch("/providers/status");
   } catch (error) {
     logEvent("providers.error", error.message);
+  }
+}
+
+async function syncConsents() {
+  if (!state.backendOnline) return;
+  try {
+    state.consents = await apiFetch("/consents");
+  } catch (error) {
+    logEvent("consents.error", error.message);
   }
 }
 
@@ -689,7 +701,24 @@ document.querySelectorAll("[data-prompt]").forEach((button) => {
 });
 
 els.fullMemoryToggle.addEventListener("change", async () => {
-  state.fullMemory = els.fullMemoryToggle.checked;
+  // Stage 6 (T3, decision #7): reuse this single wiring for the full-history
+  // POST, and ADD the consent linkage (grant/revoke full_history) here so the
+  // memory switch and the consent ledger stay in sync. No separate fork.
+  await setFullMemoryEnabled(els.fullMemoryToggle.checked);
+});
+
+/**
+ * Stage 6 (T3) unified full-history setter.
+ *  - persists the toggle via POST /memory/full-history (existing behavior);
+ *  - on enable:  grant `full_history` consent (POST /consents);
+ *  - on disable: withdraw `full_history` consent (append-only revoke) so the
+ *    gate re-closes honestly (decision #5).
+ * Online only touches the backend; offline Local mode is not persisted to the
+ * server (the toggle is a UI affordance; data control routes to LocalStateStore
+ * via DataControls instead).
+ */
+async function setFullMemoryEnabled(enabled) {
+  state.fullMemory = Boolean(enabled);
   logEvent("memory.full_history", state.fullMemory ? "用户开启完整历史" : "用户关闭完整历史");
   if (state.backendOnline) {
     try {
@@ -697,13 +726,24 @@ els.fullMemoryToggle.addEventListener("change", async () => {
         method: "POST",
         body: JSON.stringify({ enabled: state.fullMemory }),
       });
+      if (state.consentController) {
+        const policyVersion = (state.policy && state.policy.policy_version) || "1.0.0";
+        const evidence = { source: "memory_toggle", policy_version: policyVersion };
+        if (state.fullMemory) {
+          await state.consentController.grant(["full_history"], policyVersion, evidence);
+        } else {
+          await state.consentController.revoke("full_history");
+        }
+        // Refresh the consent summary so the settings view reflects it.
+        await syncConsents();
+      }
     } catch (error) {
       state.backendOnline = false;
       logEvent("api.fallback", error.message);
     }
   }
   render();
-});
+}
 
 els.reminderForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -741,6 +781,128 @@ els.clearLogBtn.addEventListener("click", () => {
   render();
 });
 
+// --------------------------------------------------------------------------- //
+// Stage 6 (sellable): UX control orchestration (T1/T2/T3/T4/T6/T7)
+// --------------------------------------------------------------------------- //
+// Module instances (created in bootStage6). The new frontend modules are plain
+// classes hung on `window` and loaded before app.js (shared knowledge #9/#10).
+let consentController = null;
+let localStore = null;
+let dataControls = null;
+let devicePairingView = null;
+let settingsView = null;
+let wizard = null;
+
+function openSettings() {
+  if (settingsView) settingsView.open();
+}
+
+function closeSettings() {
+  if (settingsView) settingsView.close();
+}
+
+/**
+ * App-level data-control router (architecture §2 `routeDataControl`). Online
+ * path -> backend endpoints; offline Local mode -> LocalStateStore. The actual
+ * branching lives inside DataControls, keyed off `state.backendOnline`.
+ */
+function routeDataControl(action, opts) {
+  if (!dataControls) return null;
+  if (action === "export") return dataControls.exportData(Boolean(opts && opts.anonymize));
+  if (action === "delete") return dataControls.requestDelete();
+  return null;
+}
+
+/**
+ * First-run gate (P0-1, decision #3). Online: delegate to ConsentController's
+ * fetchGate (GET /consents + GET /policy). Offline Local: read the local
+ * consent mirror from LocalStateStore. Shows the wizard when not consented.
+ */
+async function maybeShowWizard() {
+  if (!wizard) return;
+  await wizard.loadPolicy();
+  let gateOk = false;
+  if (state.backendOnline) {
+    if (state.consentController) {
+      gateOk = await state.consentController.fetchGate();
+    }
+  } else if (localStore) {
+    const local = localStore.get("consents");
+    const pv = localStore.get("policyVersion") || "";
+    gateOk = !!(
+      local &&
+      local.scopes &&
+      local.scopes.policy_agreement &&
+      local.scopes.policy_agreement.active &&
+      local.policy_version === pv &&
+      pv
+    );
+  }
+  if (gateOk) {
+    wizard.hide();
+  } else {
+    wizard.show();
+  }
+}
+
+function bootStage6() {
+  if (typeof LocalStateStore === "undefined") return;
+
+  localStore = new LocalStateStore();
+  consentController = new ConsentController({ apiFetch: apiFetch, state: state });
+  dataControls = new DataControls({ apiFetch: apiFetch, getState: () => state, localStore: localStore });
+  devicePairingView = new DevicePairingView({ apiFetch: apiFetch, getState: () => state });
+  wizard = new SetupWizard({ consentController: consentController, localStore: localStore, getState: () => state });
+  settingsView = new SettingsView({
+    getState: () => state,
+    consentController: consentController,
+    dataControls: dataControls,
+    devicePairingView: devicePairingView,
+    setFullMemoryEnabled: setFullMemoryEnabled,
+  });
+
+  // Expose the controller so setFullMemoryEnabled() can reach it.
+  state.consentController = consentController;
+
+  // Settings entry + panel wiring (P1-1).
+  const settingsEntryBtn = document.querySelector("#settingsEntryBtn");
+  if (settingsEntryBtn) settingsEntryBtn.addEventListener("click", openSettings);
+  settingsView.init({
+    root: document.querySelector("#settingsPanel"),
+    body: document.querySelector("#settingsBody"),
+    closeBtn: document.querySelector("#settingsClose"),
+    localBadge: document.querySelector("#settingsLocalBadge"),
+  });
+  settingsView._wizard = wizard;
+
+  // Wizard wiring (P0-1).
+  wizard.init({
+    root: document.querySelector("#setupWizard"),
+    step: document.querySelector("#wizardStep"),
+    back: document.querySelector("#wizardBack"),
+    next: document.querySelector("#wizardNext"),
+    submit: document.querySelector("#wizardSubmit"),
+  });
+  // Fallback hook used by SettingsView when withdrawing adult opt-in.
+  window.__showWizard = function () { if (wizard) wizard.show(); };
+
+  // Data controls: wire the delete-confirm modal (P0-3).
+  dataControls.init({
+    deleteModal: document.querySelector("#deleteModal"),
+    deleteConfirmBtn: document.querySelector("#deleteConfirmBtn"),
+    deleteCancelBtn: document.querySelector("#deleteCancelBtn"),
+    deleteConfirmInput: document.querySelector("#deleteConfirmInput"),
+    deleteExportBtn: document.querySelector("#deleteExportBtn"),
+    dataMessage: null,
+  });
+
+  // Device pairing base els (buttons are (re)built inside the settings panel).
+  devicePairingView.init({});
+}
+
 logEvent("prototype.ready", "软件测试台已加载");
-checkBackend();
+bootStage6();
+checkBackend()
+  .then(() => { maybeShowWizard(); })
+  .catch(() => { maybeShowWizard(); });
 render();

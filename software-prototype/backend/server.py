@@ -1578,6 +1578,51 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
             json_response(self, ledger.summary())
             return
 
+        if parsed.path == "/consents":
+            # Stage 6 (sellable): thin consent GRANT endpoint. The ledger already
+            # supports grant(); no prior HTTP endpoint could write an *active*
+            # consent, so the first-run wizard (P0-1) and the memory opt-in
+            # linkage (T3) had no write path. This is the only place that calls
+            # ConsentLedger.grant(); it never edits history (append-only).
+            #
+            # Accepts either a single scope:
+            #   { "scope": "policy_agreement", "policy_version": "1.0.0",
+            #     "evidence": { ... } }
+            # or a batch:
+            #   { "scopes": ["policy_agreement", "adult_opt_in"],
+            #     "policy_version": "1.0.0", "evidence": { ... } }
+            requested = body.get("scopes")
+            if requested is None:
+                single = body.get("scope")
+                if isinstance(single, str) and single.strip():
+                    requested = [single.strip()]
+                else:
+                    requested = []
+            if not isinstance(requested, list) or not requested:
+                json_response(self, {"error": "scope is required"}, status=400)
+                return
+            policy_version = str(body.get("policy_version", "")).strip() or PolicyVersion.current()
+            evidence = body.get("evidence") if isinstance(body.get("evidence"), dict) else {}
+            ledger = ConsentLedger.get_default()
+            for scope in requested:
+                scope = str(scope).strip()
+                if not scope:
+                    continue
+                try:
+                    ConsentScope(scope)
+                except ValueError:
+                    json_response(
+                        self,
+                        {"error": "invalid_scope", "message": f"unknown consent scope: {scope!r}"},
+                        status=400,
+                    )
+                    return
+                ledger.grant(scope, policy_version, evidence)
+            # Persist runtime state too (kept consistent with other writers).
+            save_state(state)
+            json_response(self, ledger.summary())
+            return
+
         if parsed.path == "/memory/export":
             anonymize = str(body.get("anonymize", False))
             anonymize = str(anonymize).strip().lower() in ("1", "true", "yes", "on")
@@ -1826,9 +1871,18 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
         state = load_state()
 
         if parsed.path == "/memory/full-history":
+            # Stage 6 (sellable): deletion clears the full history AND the
+            # summary memory so P0-3 "删除后摘要清空" leaves no residue. Per
+            # decision #1 the delete scope is conversation memory only
+            # (summary + full history); device pairing records and the
+            # append-only consent ledger are intentionally left untouched.
             state["fullHistory"] = []
+            state["summaryMemory"] = []
             save_state(state)
-            json_response(self, {"deleted": True, "items": []})
+            json_response(
+                self,
+                {"deleted": True, "items": [], "summary_cleared": True},
+            )
             return
 
         if parsed.path == "/reminders":

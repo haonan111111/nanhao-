@@ -6,6 +6,7 @@
     <title>桌面 AI 陪伴舱软件测试台</title>
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="frontend/avatar-state.css">
+    <link rel="stylesheet" href="frontend/ux-control.css">
   </head>
   <body>
     <main class="shell">
@@ -17,9 +18,12 @@
             在硬件模组确定前，先验证唤醒、对话、记忆、提醒和设备状态逻辑。
           </p>
         </div>
-        <div class="device-status" aria-live="polite">
-          <span id="connectionDot" class="dot"></span>
-          <span id="connectionLabel">未连接</span>
+        <div class="hero-right">
+          <div class="device-status" aria-live="polite">
+            <span id="connectionDot" class="dot"></span>
+            <span id="connectionLabel">未连接</span>
+          </div>
+          <button id="settingsEntryBtn" type="button" class="settings-entry" aria-label="打开设置">设置</button>
         </div>
       </section>
 
@@ -225,8 +229,61 @@
       </section>
     </main>
 
+    <!-- Stage 6 (sellable): first-run consent wizard (P0-1, decision #3) -->
+    <div id="setupWizard" class="overlay" role="dialog" aria-modal="true" aria-labelledby="wizardTitle" tabindex="-1" hidden>
+      <div class="wizard-card">
+        <h2 id="wizardTitle">欢迎使用 桌面 AI 陪伴舱（软件原型）</h2>
+        <div id="wizardStep" class="wizard-step" aria-live="polite"></div>
+        <div class="wizard-nav">
+          <button id="wizardBack" type="button" aria-label="上一步">上一步</button>
+          <button id="wizardNext" type="button" aria-label="下一步">下一步</button>
+          <button id="wizardSubmit" type="button" class="primary" aria-label="开始使用">开始使用</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stage 6 (sellable): integrated settings view (P1-1) -->
+    <div id="settingsPanel" class="overlay" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" tabindex="-1" hidden>
+      <div class="settings-card">
+        <header class="settings-header">
+          <h2 id="settingsTitle">设置</h2>
+          <span id="settingsLocalBadge" class="badge" aria-live="polite"></span>
+          <button id="settingsClose" type="button" aria-label="关闭设置">关闭设置</button>
+        </header>
+        <div id="settingsBody" class="settings-body"></div>
+      </div>
+    </div>
+
+    <!-- Stage 6 (sellable): delete confirmation modal (P0-3) -->
+    <div id="deleteModal" class="overlay" role="dialog" aria-modal="true" aria-labelledby="deleteTitle" tabindex="-1" hidden>
+      <div class="modal-card">
+        <h2 id="deleteTitle">删除我的数据（不可恢复）</h2>
+        <p class="delete-scope">将删除：☐ 摘要记忆 ☑ 完整历史（仅对话记忆；设备配对与同意账本保留）。</p>
+        <fieldset class="delete-export">
+          <legend>导出格式（删除前可先导出）</legend>
+          <label><input type="radio" name="deleteExport" value="raw" checked> 原始 JSON</label>
+          <label><input type="radio" name="deleteExport" value="anon"> 匿名化 JSON</label>
+          <button id="deleteExportBtn" type="button" class="secondary" aria-label="先导出再删除">先导出</button>
+        </fieldset>
+        <label class="delete-confirm-label">请输入「删除」以确认：
+          <input id="deleteConfirmInput" type="text" aria-label="输入删除以确认" autocomplete="off">
+        </label>
+        <div class="modal-nav">
+          <button id="deleteCancelBtn" type="button" class="secondary" aria-label="取消删除">取消</button>
+          <button id="deleteConfirmBtn" type="button" class="danger" aria-label="确认删除" disabled>确认删除</button>
+        </div>
+      </div>
+    </div>
+
     <script src="frontend/asset-manifest.js"></script>
     <script src="frontend/avatar.js"></script>
+    <script src="frontend/setup-wizard.js"></script>
+    <script src="frontend/consent.js"></script>
+    <script src="frontend/disclosure.js"></script>
+    <script src="frontend/local-state.js"></script>
+    <script src="frontend/device-pairing-ui.js"></script>
+    <script src="frontend/data-controls.js"></script>
+    <script src="frontend/settings.js"></script>
     <script src="app.js"></script>
   </body>
 </html>
