@@ -1,99 +1,138 @@
 classDiagram
-    class PersonaProfile {
-        +str name
-        +str label
-        +str description
-        +list~str~ boundaries
-        +str system_prompt_fragment
-        +frozenset~str~ allowed_actions
-        +frozenset~str~ allowed_emotions
-        +bool adult_opt_in_required
-        +list~str~ safety_notes
-        +str wake_greeting_homecoming
-        +str wake_greeting_normal
-        +is_allowed_action(action) bool
-        +is_allowed_emotion(emotion) bool
-        +to_policy_summary() dict
+    class SafetyVerdict {
+        +allowed: bool
+        +kind: str|null
+        +reason: str|null
+    }
+    class ContentSafetyProvider {
+        <<Protocol>>
+        +is_mock: bool
+        +check_input(text: str, persona: str, **) SafetyVerdict
+        +check_output(text: str, persona: str, **) SafetyVerdict
+    }
+    class MockHeuristicContentSafetyProvider {
+        +is_mock = true
+        +check_input(text, persona) SafetyVerdict
+        +check_output(text, persona) SafetyVerdict
+    }
+    class TokenBucket {
+        -capacity: int
+        -refill_per_sec: float
+        -tokens: float
+        -last_refill: float
+        +try_acquire(n, now) bool
+        +remaining(now) float
+        +reset_at_ms(now) float|None
+    }
+    class SlidingWindow {
+        -capacity: int
+        -window_ms: int
+        -hits: list~float~
+        +try_acquire(n, now) bool
+        +remaining(now) int
+    }
+    class RateLimiter {
+        -_buckets: dict
+        +acquire(kind, scope) tuple
+        +snapshot() dict
+    }
+    class CircuitBreaker {
+        -threshold: int
+        -cooldown_ms: int
+        -failures: int
+        -opened_at: float|null
+        -state: str
+        +allow() bool
+        +record_success() void
+        +record_failure() void
+    }
+    class RetryModule {
+        +with_retry(call, max_attempts, base_ms, max_ms, factor, jitter_ratio) Any
+        +with_provider_call(kind, call) Any
+        +get_circuit_breaker(kind) CircuitBreaker
+    }
+    class AIMetrics {
+        -request_count: int
+        -latency_samples: list~float~
+        -error_count: int
+        -token_in: int
+        -token_out: int
+        -rate_limited: int
+        -budget_exceeded: int
+        -circuit_open: int
+        +record_request(latency_ms) void
+        +record_error() void
+        +record_tokens(in_t, out_t) void
+        +record_rate_limited() void
+        +record_budget_exceeded() void
+        +record_circuit_open() void
+        +snapshot() dict
+    }
+    class TokenBudgetTracker {
+        +check_budget(state, in_tokens, out_tokens) bool
+        +add_usage(state, in_tokens, out_tokens) void
+        +get_budget_status(state) dict
+        -_estimate_tokens(text) int
+    }
+    class RateLimitExceededError {
+        <<ValueError>>
+        +remaining: int
+        +reset_at: str
+    }
+    class BudgetExceededError {
+        <<ValueError>>
+        +budget_kind: str
+    }
+    class ContentSafetyViolationError {
+        <<ValueError>>
+        +kind: str
+    }
+    class CircuitOpenError {
+        <<ValueError>>
+        +kind: str
+    }
+    class ProviderStatus {
+        <<module>>
+        +build_provider_status(env) dict
+    }
+    class EventLog {
+        <<module>>
+        +record_ai_service_event(state, kind, reason) void
+        +latest_ai_service_event(state) dict|null
+        +ai_service_event_count(state) int
+        +record_provider_degradation(state, kind, err) void
+    }
+    class DialogueOrchestration {
+        +handle_session_message(state, text, nickname, persona, full_memory, device_id, caps) dict
+    }
+    class ServerEndpoints {
+        +GET /ai/status
+        +POST /session/message
+        +POST /asr/transcribe
+        +build_diagnostics() dict
+        +build_policy() dict
     }
 
-    class PersonaRegistry {
-        -dict~str,PersonaProfile~ _profiles
-        +register(profile) void
-        +get(name) PersonaProfile
-        +names() list~str~
-        +default() PersonaProfile
-        +all_summaries() list~dict~
-    }
-
-    class PersonaNotFoundError {
-        <<Exception(ValueError)>>
-    }
-
-    class SessionPhaseTracker {
-        <<static>>
-        +IDLE_MS_DEFAULT = 60000
-        +SLEEP_MS_DEFAULT = 300000
-        +PHASES = (awake, idle, sleeping)
-        +derive_phase(last_interaction_at, now) str
-        +idle_ms() int
-        +sleep_ms() int
-    }
-
-    class SmokeInvariantChecker {
-        +ALLOWED_ACTIONS frozenset
-        +ALLOWED_EMOTIONS frozenset
-        +FORBIDDEN_PATTERNS list~str~
-        +check_action(reply) list~str~
-        +check_emotion(reply) list~str~
-        +check_reminder_capture(text, tool_calls) list~str~
-        +check_memory_privacy(full_memory, state) list~str~
-        +check_persona_boundary(reply, profile) list~str~
-        +check_no_crash(response, debug) list~str~
-        +check_idle_wake(phase_before, response) list~str~
-        +run_corpus_item(item, response) list~str~
-    }
-
-    class DialogueOrchestrator {
-        <<module: dialogue.py>>
-        +handle_session_message(state, text, nickname, persona, full_memory, device_id, device_capabilities) dict
-        +build_safety(persona) dict
-        +build_device_commands(reply, reminders, audio, avatar_state) list
-        -_wake_greeting(profile, phase, text) str
-        -_validate_reply_within_persona(reply, profile) void
-    }
-
-    class MockLLMProvider {
-        +name = "mock"
-        +generate(text, nickname, persona, summary_memory) dict
-    }
-
-    class DoubaoProvider {
-        +name = "doubao"
-        +generate(text, nickname, persona, summary_memory) dict
-        -_build_payload(...) dict
-    }
-
-    class DeviceCommands {
-        <<module: device_commands.py>>
-        +ALLOWED_AVATAR_STATES = {idle,listening,thinking,speaking,sleeping,offline,error,waking}
-        +validate_device_command(command) dict
-    }
-
-    class Server {
-        <<module: server.py>>
-        +build_policy(state) dict
-        +build_diagnostics(state) dict
-    }
-
-    PersonaRegistry "1" *-- "many" PersonaProfile : holds
-    PersonaRegistry ..> PersonaNotFoundError : raises on unknown
-    DialogueOrchestrator ..> PersonaRegistry : resolves persona (400 on unknown)
-    DialogueOrchestrator ..> SessionPhaseTracker : derive phase
-    DialogueOrchestrator ..> DeviceCommands : avatar_state="waking" validated
-    DialogueOrchestrator ..> SmokeInvariantChecker : used by smoke tool only
-    MockLLMProvider ..> PersonaRegistry : selects greeting / boundary
-    DoubaoProvider ..> PersonaRegistry : injects system_prompt_fragment + whitelist
-    Server ..> PersonaRegistry : personas in /policy
-    Server ..> SessionPhaseTracker : session_phase in /diagnostics
-    note for DialogueOrchestrator "persona解析 / 白名单校验 / 相位派生 / waking注入 全部收口于此"
-    note for DeviceCommands "waking 经既有 _validate_avatar_state 校验，不绕过适配器边界"
+    MockHeuristicContentSafetyProvider ..|> ContentSafetyProvider
+    RateLimiter *-- TokenBucket : per (kind,scope)
+    RateLimiter *-- SlidingWindow : per (kind,scope) [P1-3]
+    RetryModule *-- CircuitBreaker : per kind
+    TokenBucket <.. RateLimiter : holds
+    SlidingWindow <.. RateLimiter : holds
+    RateLimitExceededError <|.. ValueError
+    BudgetExceededError <|.. ValueError
+    ContentSafetyViolationError <|.. ValueError
+    CircuitOpenError <|.. ValueError
+    DialogueOrchestration ..> ContentSafetyProvider : input+output
+    DialogueOrchestration ..> RateLimiter : llm
+    DialogueOrchestration ..> RetryModule : llm
+    DialogueOrchestration ..> TokenBudgetTracker : llm
+    DialogueOrchestration ..> AIMetrics : record
+    DialogueOrchestration ..> EventLog : aiServiceEvents
+    ServerEndpoints ..> DialogueOrchestration : session
+    ServerEndpoints ..> RateLimiter : asr/tts
+    ServerEndpoints ..> TokenBudgetTracker : asr/tts
+    ServerEndpoints ..> AIMetrics : /ai/status
+    ServerEndpoints ..> EventLog : /diagnostics
+    ServerEndpoints ..> ProviderStatus : is_mock source
+    ProviderStatus ..> ContentSafetyProvider : reads is_mock config

@@ -42,11 +42,46 @@ PROVIDER_SPECS: dict[str, dict[str, dict[str, Any]]] = {
     },
     "asr": {
         "mock": {"required_config": [], "real": False},
+        "whisper": {
+            "required_config": [
+                "AI_COMPANION_WHISPER_API_BASE",
+                "AI_COMPANION_WHISPER_API_KEY",
+            ],
+            "real": True,
+        },
+        "azure": {
+            "required_config": [
+                "AI_COMPANION_AZURE_SPEECH_ENDPOINT",
+                "AI_COMPANION_AZURE_SPEECH_KEY",
+            ],
+            "real": True,
+        },
     },
     "tts": {
         "mock": {"required_config": [], "real": False},
+        "whisper": {
+            "required_config": [
+                "AI_COMPANION_WHISPER_API_BASE",
+                "AI_COMPANION_WHISPER_API_KEY",
+            ],
+            "real": True,
+        },
+        "azure": {
+            "required_config": [
+                "AI_COMPANION_AZURE_SPEECH_ENDPOINT",
+                "AI_COMPANION_AZURE_SPEECH_KEY",
+            ],
+            "real": True,
+        },
     },
 }
+
+# Content-safety (input/output moderation) provider selection. The ``is_mock``
+# disclosure for content safety is derived here and is the SINGLE source of truth
+# consumed by /policy, /diagnostics, and /ai/status. No other module may invent
+# its own is_mock for content safety.
+CONTENT_SAFETY_PROVIDER_ENV = "AI_COMPANION_CONTENT_SAFETY_PROVIDER"
+CONTENT_SAFETY_ENABLED_ENV = "AI_COMPANION_CONTENT_SAFETY_ENABLED"
 
 PROVIDER_ENV_KEYS = {
     "llm": "AI_COMPANION_LLM_PROVIDER",
@@ -154,9 +189,29 @@ def build_provider_status(env: Mapping[str, str] | None = None) -> dict[str, Any
         for detail in providers.values()
         if detail["status"] in {"not_ready", "unsupported"}
     ]
+
+    # Content-safety (input/output moderation) disclosure. ``is_mock`` here is the
+    # single, authoritative source for content-safety mock/real status; /policy,
+    # /diagnostics and /ai/status all read it from this object.
+    cs_provider = env_value(source_env, CONTENT_SAFETY_PROVIDER_ENV, "mock").lower() or "mock"
+    cs_enabled = env_value(source_env, CONTENT_SAFETY_ENABLED_ENV, "true").lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+    content_safety = {
+        "is_mock": cs_provider == "mock",
+        "enabled": cs_enabled,
+        "status": "disabled" if not cs_enabled else ("planned_mock" if cs_provider == "mock" else "deferred"),
+        "provider": cs_provider,
+        "can_claim_real_ai": False,
+    }
+
     return {
         "schema_version": "providers.status.v1",
         "providers": providers,
+        "content_safety": content_safety,
         "mock_disclosure_required": any(detail["is_mock"] for detail in providers.values()),
         "can_claim_real_ai": all(
             (not detail["is_mock"]) and detail["status"] == "ready" and detail["disclosure_complete"]

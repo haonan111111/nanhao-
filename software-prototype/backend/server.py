@@ -47,17 +47,38 @@ from services.event_log import (
 )
 from services.exceptions import (
     AgeConsentRequired,
+    BudgetExceededError,
+    CircuitOpenError,
     ClinicalBoundaryViolation,
+    ContentSafetyViolationError,
     DeviceNotPairedError,
     FirmwareApplyError,
     FirmwareDescriptorError,
     PairingError,
+    RateLimitExceededError,
 )
 from services.firmware_update import FirmwareManager, load_firmware_descriptor
 from services.memory_export import MemoryExporter
 from services.persona import DEFAULT_PERSONA, PersonaNotFoundError, PersonaRegistry
 from services.policy_version import PolicyVersion
 from services.provider_status import build_provider_status
+from services.ai_metrics import snapshot as ai_metrics_snapshot
+from services.content_safety import get_content_safety_provider
+from services.cost_control import (
+    DAILY_LIMIT_ENV,
+    DEFAULT_DAILY_LIMIT,
+    DEFAULT_SESSION_LIMIT,
+    SESSION_LIMIT_ENV,
+    budget_tracker,
+)
+from services.event_log import (
+    ai_service_event_count,
+    ai_service_event_summary,
+    latest_ai_service_event,
+    record_ai_service_event,
+)
+from services.rate_limit import rate_limiter
+from services.retry import get_circuit_config, get_circuit_status, get_retry_config
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,6 +89,7 @@ SERVER_STARTED_MONOTONIC = time.monotonic()
 ENDPOINTS = [
     "/health",
     "/diagnostics",
+    "/ai/status",
     "/policy",
     "/providers/status",
     "/device/adapter/status",
@@ -111,6 +133,7 @@ DEFAULT_STATE: dict[str, Any] = {
     "deviceCommands": [],
     "deviceCommandAcks": [],
     "deviceCommandDrops": [],
+    "aiServiceEvents": [],
     "firmwareState": {
         "current_version": "0.0.0",
         "previous_version": None,
@@ -143,7 +166,12 @@ def save_state(state: dict[str, Any]) -> None:
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def json_response(handler: SimpleHTTPRequestHandler, payload: Any, status: int = 200) -> None:
+def json_response(
+    handler: SimpleHTTPRequestHandler,
+    payload: Any,
+    status: int = 200,
+    extra_headers: dict[str, str] | None = None,
+) -> None:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
@@ -151,6 +179,9 @@ def json_response(handler: SimpleHTTPRequestHandler, payload: Any, status: int =
     handler.send_header("Access-Control-Allow-Origin", "*")
     handler.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
     handler.send_header("Access-Control-Allow-Headers", "Content-Type")
+    if extra_headers:
+        for header_name, header_value in extra_headers.items():
+            handler.send_header(header_name, header_value)
     handler.end_headers()
     handler.wfile.write(body)
 
@@ -262,6 +293,17 @@ def handle_asr_transcribe(
     sample_rate = optional_int(body.get("sample_rate"))
     request_id = make_request_id("asr")
 
+    # Stage 4 cross-cutting (ASR): rate limit the ASR kind like the LLM kind.
+    # Exhausting the bucket is a hard 429 -- never a silent admission.
+    allowed, _remaining, _reset_at = rate_limiter.acquire("asr")
+    if not allowed:
+        record_ai_service_event(state, "rate_limited", "asr")
+        return 429, {
+            "error": "rate_limit_exceeded",
+            "kind": "asr",
+            "message": "ASR rate limit exceeded",
+        }
+
     fallback_error: str | None = None
     try:
         provider = get_asr_provider()
@@ -274,9 +316,10 @@ def handle_asr_transcribe(
         )
     except Exception as exc:
         if provider.name != "mock":
-            # A real ASR provider degraded: record it; surface 503, never a mock
-            # disguise. The caller persists state so the event reaches
-            # /diagnostics.
+            # A real/deferred ASR provider degraded: record it; surface 503,
+            # never a mock disguise. The caller persists state so the event
+            # reaches /diagnostics. (A deferred whisper/azure provider raises
+            # here too -- same口径 as a real LLM doubao runtime failure.)
             from services.event_log import record_provider_degradation
 
             record_provider_degradation(state, "asr", f"{type(exc).__name__}: {exc}")
@@ -293,6 +336,20 @@ def handle_asr_transcribe(
             audio_format=audio_format,
             sample_rate=sample_rate,
         )
+
+    # Stage 4 cross-cutting (ASR): moderate the resulting transcript text the
+    # same way user text is moderated before the LLM. A flagged transcript is a
+    # hard 400 -- never returned to the client disguised as success.
+    transcript_text = transcript.get("text", "") if isinstance(transcript, dict) else ""
+    cs_provider = get_content_safety_provider()
+    cs_verdict = cs_provider.check_input(transcript_text, "friend")
+    if not cs_verdict.allowed:
+        record_ai_service_event(state, "content_safety", cs_verdict.kind)
+        return 400, {
+            "error": "content_safety_violation",
+            "kind": cs_verdict.kind,
+            "message": cs_verdict.reason,
+        }
 
     return 200, {
         "schema_version": "asr.transcribe.v1",
@@ -342,6 +399,92 @@ def handle_voice_message(state: dict[str, Any], body: dict[str, Any]) -> tuple[i
         "session": session_response,
         "debug": {
             "created_at": utc_now(),
+        },
+    }
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return value
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return value
+
+
+def _rate_limit_algo() -> str:
+    return (os.environ.get("AI_COMPANION_RATE_LIMIT_ALGO") or "token_bucket").strip().lower() or "token_bucket"
+
+
+def _retry_after_seconds(reset_at: str) -> int:
+    """Compute a ``Retry-After`` value (seconds) from an ISO-8601 reset time."""
+    if not reset_at:
+        return 1
+    target = parse_utc_datetime(reset_at)
+    if target is None:
+        return 1
+    delta = (target - datetime.now(timezone.utc)).total_seconds()
+    if delta <= 0:
+        return 1
+    whole = int(delta)
+    return max(1, whole + (1 if delta - whole > 0 else 0))
+
+
+def build_ai_status(state: dict[str, Any]) -> dict[str, Any]:
+    """Read-only AI-service status for ``GET /ai/status`` (Stage 4).
+
+    Aggregates the live, in-memory AI-service observability surface: provider
+    selection, content-safety disclosure, rate-limit headroom, circuit-breaker
+    state, token budget, metrics, and the latest AI-service event -- all without
+    exposing secrets or conversation plaintext.
+    """
+    status = build_provider_status()
+    cs = status["content_safety"]
+    rate_status = rate_limiter.get_status("llm")
+    circuit_llm = get_circuit_status("llm")
+    budget = budget_tracker.get_budget_status(state)
+    metrics = ai_metrics_snapshot()
+    return {
+        "schema_version": "ai.service.status.v1",
+        "time": utc_now(),
+        "providers": {
+            "asr": provider_setting("AI_COMPANION_ASR_PROVIDER"),
+            "llm": provider_setting("AI_COMPANION_LLM_PROVIDER"),
+            "tts": provider_setting("AI_COMPANION_TTS_PROVIDER"),
+        },
+        "content_safety": {
+            "enabled": cs["enabled"],
+            "is_mock": cs["is_mock"],
+            "status": cs["status"],
+            "provider": cs["provider"],
+            "can_claim_real_ai": False,
+        },
+        "rate_limit": {
+            "algorithm": _rate_limit_algo(),
+            "llm": {
+                "remaining": rate_status["remaining"],
+                "reset_at": rate_status["reset_at"],
+            },
+        },
+        "circuit_breaker": {"llm": circuit_llm},
+        "budget": budget,
+        "metrics": metrics,
+        "events": {
+            "last_event": latest_ai_service_event(state),
+            "count": ai_service_event_count(state),
         },
     }
 
@@ -888,6 +1031,23 @@ def build_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
             "count": device_event_count(state),
         },
         "consents_summary": ConsentLedger.get_default().summary(),
+        "ai_service": {
+            "content_safety": status["content_safety"],
+            "rate_limit": {
+                "algorithm": _rate_limit_algo(),
+                "llm_remaining": rate_limiter.get_status("llm")["remaining"],
+            },
+            "circuit_breaker": {"llm": get_circuit_status("llm")},
+            "budget": budget_tracker.get_budget_status(state),
+            "metrics": ai_metrics_snapshot(),
+            "event_counts": {
+                "rate_limited": ai_service_event_summary(state, "rate_limited")["count"],
+                "budget_exceeded": ai_service_event_summary(state, "budget_exceeded")["count"],
+                "circuit_open": ai_service_event_summary(state, "circuit_open")["count"],
+                "content_safety": ai_service_event_summary(state, "content_safety")["count"],
+                "total": ai_service_event_count(state),
+            },
+        },
         "endpoints": ENDPOINTS,
     }
 
@@ -995,6 +1155,35 @@ def build_policy(state: dict[str, Any]) -> dict[str, Any]:
         "providers_detail": providers_detail,
         "provider_readiness": status["providers"],
         "provider_disclosure": provider_disclosure,
+        "ai_service": {
+            "content_safety": {
+                "enabled": status["content_safety"]["enabled"],
+                "is_mock": status["content_safety"]["is_mock"],
+                "status": status["content_safety"]["status"],
+                "provider": status["content_safety"]["provider"],
+                "can_claim_real_ai": False,
+            },
+            "rate_limit": {
+                "algorithm": _rate_limit_algo(),
+                "default_capacity": _env_int("AI_COMPANION_RATE_LIMIT_LLM_CAPACITY", 1000),
+                "default_refill_per_sec": _env_float("AI_COMPANION_RATE_LIMIT_LLM_REFILL_PER_SEC", 100),
+            },
+            "retry": {
+                "max_attempts": get_retry_config().max_attempts,
+                "base_ms": get_retry_config().base_ms,
+                "max_ms": get_retry_config().max_ms,
+                "factor": get_retry_config().factor,
+                "jitter_ratio": get_retry_config().jitter_ratio,
+            },
+            "circuit_breaker": {
+                "failure_threshold": get_circuit_config().threshold,
+                "cooldown_ms": get_circuit_config().cooldown_ms,
+            },
+            "budget": {
+                "session_tokens": _env_int(SESSION_LIMIT_ENV, DEFAULT_SESSION_LIMIT),
+                "daily_tokens": _env_int(DAILY_LIMIT_ENV, DEFAULT_DAILY_LIMIT),
+            },
+        },
         "personas": PersonaRegistry.all_summaries(),
         "endpoints": ENDPOINTS,
     }
@@ -1033,6 +1222,10 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/diagnostics":
             json_response(self, build_diagnostics(state))
+            return
+
+        if parsed.path == "/ai/status":
+            json_response(self, build_ai_status(state))
             return
 
         if parsed.path == "/policy":
@@ -1172,6 +1365,52 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                     status=403,
                 )
                 return
+            except RateLimitExceededError as exc:
+                # Rate-limit exhausted: hard 429 with a Retry-After header.
+                save_state(state)
+                retry_after = _retry_after_seconds(exc.reset_at)
+                json_response(
+                    self,
+                    {
+                        "error": "rate_limit_exceeded",
+                        "kind": exc.kind,
+                        "remaining": exc.remaining,
+                        "reset_at": exc.reset_at,
+                        "message": exc.message,
+                    },
+                    status=429,
+                    extra_headers={"Retry-After": str(retry_after)},
+                )
+                return
+            except BudgetExceededError as exc:
+                # Token budget exhausted: hard 429 (distinguished from
+                # rate-limit only by the ``error`` field).
+                save_state(state)
+                json_response(
+                    self,
+                    {"error": "budget_exceeded", "budget_kind": exc.budget_kind, "message": exc.message},
+                    status=429,
+                )
+                return
+            except ContentSafetyViolationError as exc:
+                # Input/output moderation violated: hard 400 (NOT 422, which is
+                # reserved for clinical_boundary_violation).
+                save_state(state)
+                json_response(
+                    self,
+                    {"error": "content_safety_violation", "kind": exc.kind, "message": exc.reason},
+                    status=400,
+                )
+                return
+            except CircuitOpenError as exc:
+                # Provider circuit breaker is open: hard 503.
+                save_state(state)
+                json_response(
+                    self,
+                    {"error": "circuit_open", "kind": exc.kind, "message": exc.message},
+                    status=503,
+                )
+                return
             except Exception as exc:
                 # Real provider unreachable/timeout (or other runtime fault):
                 # surface 503, persist any recorded degradation, never mock.
@@ -1218,6 +1457,52 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                     self,
                     {"error": "age_consent_required", "scope": exc.scope, "message": exc.message},
                     status=403,
+                )
+                return
+            except RateLimitExceededError as exc:
+                # Rate-limit exhausted: hard 429 with a Retry-After header.
+                save_state(state)
+                retry_after = _retry_after_seconds(exc.reset_at)
+                json_response(
+                    self,
+                    {
+                        "error": "rate_limit_exceeded",
+                        "kind": exc.kind,
+                        "remaining": exc.remaining,
+                        "reset_at": exc.reset_at,
+                        "message": exc.message,
+                    },
+                    status=429,
+                    extra_headers={"Retry-After": str(retry_after)},
+                )
+                return
+            except BudgetExceededError as exc:
+                # Token budget exhausted: hard 429 (distinguished from
+                # rate-limit only by the ``error`` field).
+                save_state(state)
+                json_response(
+                    self,
+                    {"error": "budget_exceeded", "budget_kind": exc.budget_kind, "message": exc.message},
+                    status=429,
+                )
+                return
+            except ContentSafetyViolationError as exc:
+                # Input/output moderation violated: hard 400 (NOT 422, which is
+                # reserved for clinical_boundary_violation).
+                save_state(state)
+                json_response(
+                    self,
+                    {"error": "content_safety_violation", "kind": exc.kind, "message": exc.reason},
+                    status=400,
+                )
+                return
+            except CircuitOpenError as exc:
+                # Provider circuit breaker is open: hard 503.
+                save_state(state)
+                json_response(
+                    self,
+                    {"error": "circuit_open", "kind": exc.kind, "message": exc.message},
+                    status=503,
                 )
                 return
             except Exception as exc:

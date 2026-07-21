@@ -86,6 +86,26 @@ class PolicyApiTests(unittest.TestCase):
         self.assertTrue(data["provider_disclosure"]["mock_disclosure_required"])
         self.assertIn("/policy", data["endpoints"])
 
+        # Stage 4: /policy discloses the AI-service controls (content safety,
+        # rate limit, retry, circuit breaker, budget) without claiming real AI.
+        self.assertIn("ai_service", data)
+        ai = data["ai_service"]
+        self.assertTrue(ai["content_safety"]["is_mock"])
+        self.assertFalse(ai["content_safety"]["can_claim_real_ai"])
+        self.assertEqual("token_bucket", ai["rate_limit"]["algorithm"])
+        self.assertEqual(
+            {"max_attempts", "base_ms", "max_ms", "factor", "jitter_ratio"},
+            set(ai["retry"].keys()),
+        )
+        self.assertEqual(
+            {"failure_threshold", "cooldown_ms"},
+            set(ai["circuit_breaker"].keys()),
+        )
+        self.assertEqual(
+            {"session_tokens", "daily_tokens"},
+            set(ai["budget"].keys()),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

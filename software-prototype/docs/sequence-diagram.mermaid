@@ -1,75 +1,104 @@
-%% ① 普通消息 → wake（idle → awake）
+%% 4.1 正常会话：限流 → 预算 → 内容安全(输入) → 重试/熔断 → provider → 内容安全(输出) → 指标 → 临床
 sequenceDiagram
-    participant U as 用户/前端
-    participant S as server.py (/session/message)
-    participant D as dialogue.handle_session_message
-    participant R as PersonaRegistry
-    participant P as LLM Provider (mock/doubao)
-    participant T as SessionPhaseTracker
-    participant C as device_commands
+    participant C as Client
+    participant S as server (POST /session/message)
+    participant D as Dialogue(handle_session_message)
+    participant RL as RateLimiter(llm)
+    participant CS as ContentSafetyProvider
+    participant RT as Retry+Circuit(llm)
+    participant P as LLM Provider(mock/doubao)
+    participant M as AIMetrics/EventLog
+    participant CG as ClinicalGuard
 
-    U->>S: POST {text, persona="friend", ...}
-    S->>D: handle_session_message(state, ...)
-    D->>R: get("friend")
-    R-->>D: PersonaProfile(friend)
-    D->>T: derive_phase(state.lastInteractionAt)
-    T-->>D: "idle"  (now - last >= IDLE_MS)
-    D->>P: generate(text, persona, summary_memory)
-    P-->>D: reply{intent,emotion,action,text,...}
-    D->>D: _validate_reply_within_persona(reply, profile)
-    Note over D: action/emotion 在白名单内 → 通过；否则显式报错
-    D->>D: _wake_greeting(profile, "idle", text)
-    D-->>D: "我在，刚才走神了一会儿。"（非 homecoming）
-    D->>D: reply.text = greeting + reply.text; avatar_state="waking"
-    D->>C: build_device_commands(reply, reminders, audio, avatar_state="waking")
-    C-->>D: avatar_state{state:"waking", emotion, action} 经校验
-    D->>D: state.lastInteractionAt = now; state.persona = "friend"
-    D-->>S: session.message.v1 (avatar_state="waking", action∈{wake_and_wave,listen,...})
-    S-->>U: 200 + 设备命令 (waking 动画)
-
-%% ② 空闲超时 → idle / sleeping 派生与披露
-sequenceDiagram
-    participant FE as 前端/状态探测
-    participant S as server.py (/diagnostics)
-    participant T as SessionPhaseTracker
-    participant R as PersonaRegistry
-
-    Note over FE,S: 一段时间无消息（now - lastInteractionAt 增长）
-    FE->>S: GET /diagnostics
-    S->>T: derive_phase(state.lastInteractionAt)
-    alt now - last >= SLEEP_MS
-        T-->>S: "sleeping"
-    else now - last >= IDLE_MS
-        T-->>S: "idle"
-    else 否则
-        T-->>S: "awake"
+    C->>S: POST /session/message {text, persona}
+    S->>S: provider_unavailable_payload(["llm","tts"])  %% 最外就绪门禁
+    alt 未就绪
+        S-->>C: 503 provider_not_ready
+    else 就绪
+        S->>D: handle_session_message(...)
+        D->>D: age/consent gate（敏感 persona 缺同意→403）
+        D->>RL: acquire("llm","global")
+        alt 桶空
+            RL-->>D: allowed=false
+            D-->>S: 429 rate_limited + Retry-After
+            S->>M: record_ai_service_event("rate_limited","llm")
+        else 通过
+            D->>CS: check_input(text, persona)
+            alt 命中
+                CS-->>D: SafetyVerdict(allowed=false, kind)
+                D-->>S: 400 content_safety_violation + kind
+                S->>M: record_ai_service_event("content_safety","...")
+            else 通过
+                D->>RT: with_provider_call("llm", provider.generate)
+                alt 熔断 open
+                    RT-->>D: raise CircuitOpenError
+                    D-->>S: 503 circuit_open
+                    S->>M: record_ai_service_event("circuit_open","llm")
+                else 重试成功
+                    RT->>P: generate(...) 经指数退避+抖动
+                    P-->>RT: reply
+                    RT-->>D: reply
+                    D->>CS: check_output(reply.text, persona)
+                    alt 命中
+                        CS-->>D: SafetyVerdict(allowed=false, kind)
+                        D-->>S: 400 content_safety_violation + kind
+                        S->>M: record_ai_service_event("content_safety","...")
+                    else 通过
+                        D->>M: record_request(latency); record_tokens(in,out)
+                        D->>D: budget.add_usage(state, in, out)
+                        D->>CG: evaluate(reply)  %% clinical_guard 不变
+                        alt 越界
+                            CG-->>D: raise ClinicalBoundaryViolation
+                            D-->>S: 422 clinical_boundary_violation（不变）
+                        else 通过
+                            D-->>S: 200 reply（不泄露密钥/对话）
+                        end
+                    end
+                end
+            end
+        end
     end
-    S->>R: get(state.persona or "friend")
-    R-->>S: PersonaProfile
-    S-->>FE: diagnostics.v1 + session{session_phase, last_interaction_at, persona, idle_ms, sleep_ms}
-    Note over FE: 若 phase=idle/sleeping，前端/轮询可发 avatar_state{state:"idle"/"sleeping"} 命令，仍走控制环(ack/TTL/retry)
 
-%% ③ 语料冒烟循环断言不变量
+%% 4.2 预算超限：显式拒绝（不静默放行）
 sequenceDiagram
-    participant Smk as persona_corpus_smoke.py
-    participant Chk as SmokeInvariantChecker
-    participant D as dialogue.handle_session_message
-    participant St as in-memory state
+    participant C as Client
+    participant S as server
+    participant D as Dialogue
+    participant RL as RateLimiter(llm)
+    participant B as TokenBudgetTracker
+    participant M as EventLog
 
-    loop 语料库每条自然语言 prompt
-        Smk->>D: handle_session_message(state, text, persona="friend", fullMemory=false)
-        D-->>Smk: response (session.message.v1)
-        Smk->>Chk: run_corpus_item(item, response)
-        Chk->>Chk: check_action (I1) / check_emotion (I2)
-        Chk->>Chk: check_reminder_capture (I3, 提时间必捕获)
-        Chk->>Chk: check_memory_privacy (I4, fullMemory=false → count=0)
-        Chk->>Chk: check_persona_boundary (I5, friend 不越界)
-        Chk->>Chk: check_no_crash (I6, schema + is_mock 披露)
-        Chk-->>Smk: violations[] (应为空)
+    C->>S: POST /session/message（持续累积）
+    S->>D: handle_session_message(...)
+    D->>RL: acquire("llm")  %% 通过
+    D->>B: check_budget(state, in_tokens, out_tokens=0)
+    alt session/daily 已用 >= 上限
+        B-->>D: False
+        D-->>S: 429 budget_exceeded（不调用 provider）
+        S->>M: record_ai_service_event("budget_exceeded", kind)
+        Note over S,C: /ai/status 与 /diagnostics ai_service 显示 used/limit/remaining
+    else 余量充足
+        B-->>D: True
+        D->>D: 继续 provider 调用（4.1 流程）
+        D->>B: add_usage(state, in, out)  %% 成功后才扣减
     end
-    Note over Smk: I7 idle/wake 序列：先置 state.lastInteractionAt = now-IDLE_MS-1s
-    Smk->>D: 第二条消息（派生 phase=idle）
-    D-->>Smk: avatar_state∈{waking,speaking}, action∈{wake_and_wave,listen}
-    Smk->>Chk: check_idle_wake("idle", response)
-    Chk-->>Smk: violations[] (应为空)
-    Smk-->>Smk: 汇总 pass/fail，退出码 0/1
+
+%% 4.3 熔断 open：持续失败显式可见（不空转重试）
+sequenceDiagram
+    participant C as Client
+    participant S as server
+    participant D as Dialogue
+    participant RT as Retry+Circuit(llm)
+    participant P as Real Provider(doubao)
+
+    Note over RT: 连续失败累计达 AI_COMPANION_AI_CIRCUIT_FAILURE_THRESHOLD(5)
+    RT->>RT: 熔断 open（cooldown=30000ms）
+    C->>S: POST /session/message
+    S->>D: handle_session_message(...)
+    D->>RT: with_provider_call("llm", provider.generate)
+    RT->>RT: allow()==False（open/冷却中）
+    RT-->>D: raise CircuitOpenError
+    D-->>S: 503 circuit_open（不空转重试）
+    S->>S: record_ai_service_event("circuit_open","llm")
+    Note over S,C: /ai/status circuit.llm.state="open"；/diagnostics 可见
+    Note over P: 真实 provider 仍绝不回退 mock（沿用 dialogue 既有语义）

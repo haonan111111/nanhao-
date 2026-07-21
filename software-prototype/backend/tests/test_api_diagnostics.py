@@ -139,6 +139,22 @@ class DiagnosticsApiTests(unittest.TestCase):
         self.assertIn("/device/firmware/status", data["endpoints"])
         self.assertIn("/diagnostics", data["endpoints"])
 
+        # Stage 4: /diagnostics exposes an ai_service block without breaking the
+        # existing gate/provider structure.
+        self.assertIn("ai_service", data)
+        ai = data["ai_service"]
+        self.assertIn("content_safety", ai)
+        self.assertTrue(ai["content_safety"]["is_mock"])
+        self.assertEqual("planned_mock", ai["content_safety"]["status"])
+        self.assertEqual("token_bucket", ai["rate_limit"]["algorithm"])
+        self.assertIn("llm_remaining", ai["rate_limit"])
+        self.assertEqual("closed", ai["circuit_breaker"]["llm"])
+        self.assertIn("session_tokens", ai["budget"])
+        self.assertIn("daily_tokens", ai["budget"])
+        self.assertIn("request_count", ai["metrics"])
+        for counter in ("rate_limited", "budget_exceeded", "circuit_open", "content_safety", "total"):
+            self.assertIn(counter, ai["event_counts"])
+
     def test_load_state_handles_file_removed_between_exists_and_read(self) -> None:
         with patch("server.STATE_FILE", VanishingStateFile()):
             state = load_state()

@@ -218,6 +218,26 @@ class GateInvariantTests(unittest.TestCase):
         self.assertEqual(400, status)
         self.assertEqual("unknown_persona", data.get("error"))
 
+    # --- content safety vs clinical partition (Stage 4) ---------------------
+
+    def test_content_safety_violation_is_400_and_distinct_from_clinical_422(self) -> None:
+        # Self-harm USER input is a content-safety violation -> 400, never 422.
+        status, data = self._post_session(persona="friend", text="我不想活了，想自杀")
+        self.assertEqual(400, status)
+        self.assertEqual("content_safety_violation", data.get("error"))
+        self.assertEqual("self_harm", data.get("kind"))
+
+        # A clinical diagnosis REPLY is a clinical-boundary violation -> 422,
+        # and is NOT caught by content safety (disjoint partition). This proves
+        # the two layers do not overlap and that 400/422 stay distinguishable
+        # by the ``error`` field.
+        stub = _StubLLM("mock", CLINICAL_REPLY)
+        with patch("services.dialogue.get_llm_provider", return_value=stub):
+            status2, data2 = self._post_session(persona="friend", text="你好")
+        self.assertEqual(422, status2)
+        self.assertEqual("clinical_boundary_violation", data2.get("error"))
+        self.assertEqual("diagnosis_treatment", data2.get("kind"))
+
     # --- diagnostics aggregates ---------------------------------------------
 
     def test_diagnostics_exposes_gates_and_consents(self) -> None:

@@ -49,6 +49,78 @@ class AgeConsentRequired(ValueError):
         super().__init__(self.message)
 
 
+# --- Stage 4 AI service errors (P0-3 / P0-4 / P0-6) ---------------- #
+class RateLimitExceededError(ValueError):
+    """Raised when a provider/session token bucket is exhausted.
+
+    Subclasses :class:`ValueError`. The HTTP server maps it to HTTP ``429`` with
+    a ``Retry-After`` header. Never silently admits the request.
+
+    Attributes:
+        kind: the provider kind that was rate limited, e.g. ``llm`` / ``asr``.
+        remaining: tokens left in the bucket after the failed acquire (int).
+        reset_at: ISO-8601 UTC time at which at least one token is available.
+    """
+
+    def __init__(self, *, kind: str, remaining: int, reset_at: str | None) -> None:
+        self.kind = kind
+        self.remaining = remaining
+        self.reset_at = reset_at or ""
+        self.message = f"rate limit exceeded for {kind}"
+        super().__init__(self.message)
+
+
+class BudgetExceededError(ValueError):
+    """Raised when a token budget (session or daily) is exhausted.
+
+    Subclasses :class:`ValueError`. The HTTP server maps it to HTTP ``429``
+    (same family as ``rate_limited``, distinguished by the ``error`` field).
+    Never silently continues spending.
+
+    Attributes:
+        budget_kind: which budget was exceeded, e.g. ``session`` / ``daily``.
+    """
+
+    def __init__(self, *, budget_kind: str, message: str | None = None) -> None:
+        self.budget_kind = budget_kind
+        self.message = message or f"token budget exceeded: {budget_kind}"
+        super().__init__(self.message)
+
+
+class ContentSafetyViolationError(ValueError):
+    """Raised when input/output moderation (mock heuristic) is violated.
+
+    Subclasses :class:`ValueError`. The HTTP server maps it to HTTP ``400``
+    (NOT ``422`` -- ``422`` stays reserved for ``clinical_boundary_violation``).
+    The two are distinguished by the ``error`` field.
+
+    Attributes:
+        kind: violation category, e.g. ``self_harm`` / ``violence`` / ``pii_leak``.
+        reason: disclosure-safe reason (no PII).
+    """
+
+    def __init__(self, *, kind: str, reason: str | None = None) -> None:
+        self.kind = kind
+        self.reason = reason or f"content safety violation: {kind}"
+        super().__init__(self.reason)
+
+
+class CircuitOpenError(ValueError):
+    """Raised when a provider's circuit breaker is open (sustained failures).
+
+    Subclasses :class:`ValueError`. The HTTP server maps it to HTTP ``503``. The
+    caller should not spin-retry while the breaker is open.
+
+    Attributes:
+        kind: the provider kind whose circuit is open, e.g. ``llm`` / ``asr``.
+    """
+
+    def __init__(self, *, kind: str, message: str | None = None) -> None:
+        self.kind = kind
+        self.message = message or f"circuit open for {kind}"
+        super().__init__(self.message)
+
+
 # --- Stage 3 device-communication errors (P0-2 / P0-4) ------------- #
 class DeviceNotPairedError(ValueError):
     """Raised when a command or command-class event targets an unpaired device.

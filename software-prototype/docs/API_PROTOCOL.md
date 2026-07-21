@@ -1473,4 +1473,224 @@ zero-PII; the token is stored only as a `sha256` hash:
 - **Clinical/age/consent gates untouched**: `dialogue.py` is unchanged;
   the Stage 1 gates remain the authoritative source for those boundaries.
 
+## Sellable Stage 4 — AI Service Architecture (new)
+
+Stage 4 adds cross-cutting AI-service safeguards around the provider call (it
+wraps the orchestration layer only — `providers/*`, `asr/*`, and `tts/*` entity
+methods are never modified). All behavior is config-driven (`AI_COMPANION_*`
+env vars) and uses only the Python standard library. There is **no silent
+degradation**: every boundary violation, rate-limit hit, budget breach, or
+provider failure is an explicit error.
+
+The cross-cutting pipeline, applied only around the provider call, is:
+
+```text
+rate_limit -> budget precheck -> content_safety(input)
+  -> retry + circuit_breaker -> provider
+  -> content_safety(output) -> metrics -> budget add -> clinical_guard
+```
+
+Provider selection defaults are all **mock**; the only real skeleton is the LLM
+Doubao provider. Real ASR/TTS (whisper/azure) are explicitly **deferred** (their
+factory returns a `DeferredASRProvider`/`DeferredTTSProvider` that raises on
+call — surfacing a 503, never a silent mock success). No module may claim real
+AI unless `can_claim_real_ai` is `true`. `is_mock` for content safety has a
+single source of truth in `build_provider_status()["content_safety"]`.
+
+### New endpoint: GET /ai/status
+
+Read-only AI-service observability surface (schema `ai.service.status.v1`). It
+aggregates live, in-memory metrics with no secrets or conversation plaintext.
+
+```json
+{
+  "schema_version": "ai.service.status.v1",
+  "time": "2026-07-21T00:00:00+00:00",
+  "providers": { "asr": "mock", "llm": "mock", "tts": "mock" },
+  "content_safety": {
+    "enabled": true,
+    "is_mock": true,
+    "status": "planned_mock",
+    "provider": "mock",
+    "can_claim_real_ai": false
+  },
+  "rate_limit": {
+    "algorithm": "token_bucket",
+    "llm": { "remaining": 1000, "reset_at": null }
+  },
+  "circuit_breaker": { "llm": "closed" },
+  "budget": {
+    "session_tokens": { "used": 0, "limit": 20000, "remaining": 20000 },
+    "daily_tokens": { "used": 0, "limit": 100000, "remaining": 100000 }
+  },
+  "metrics": {
+    "request_count": 0,
+    "latency_ms": { "p50": 0.0, "p95": 0.0, "max": 0.0 },
+    "error_rate": 0.0,
+    "token_usage": { "input": 0, "output": 0 },
+    "rate_limited": 0,
+    "budget_exceeded": 0,
+    "circuit_open": 0
+  },
+  "events": { "last_event": null, "count": 0 }
+}
+```
+
+Rules:
+
+- `metrics` and `circuit_breaker` are in-memory; they reset on process restart
+  and are never persisted to `state.json`.
+- Only `time` / `kind` / `reason` are stored in `events` — never tokens, secrets,
+  or conversation text.
+- `content_safety.status` is `planned_mock` (mock) or `disabled` (when
+  `AI_COMPANION_CONTENT_SAFETY_ENABLED=false`).
+
+### GET /diagnostics — additions (`ai_service`)
+
+`GET /diagnostics` (schema `diagnostics.v1`) now includes an `ai_service` block:
+
+```json
+{
+  "ai_service": {
+    "content_safety": { "enabled": true, "is_mock": true, "status": "planned_mock", "provider": "mock", "can_claim_real_ai": false },
+    "rate_limit": { "algorithm": "token_bucket", "llm_remaining": 1000 },
+    "circuit_breaker": { "llm": "closed" },
+    "budget": {
+      "session_tokens": { "used": 12, "limit": 20000, "remaining": 19988 },
+      "daily_tokens": { "used": 12, "limit": 100000, "remaining": 99988 }
+    },
+    "metrics": { "request_count": 3, "latency_ms": { "p50": 1.2, "p95": 2.0, "max": 2.0 }, "error_rate": 0.0, "token_usage": { "input": 8, "output": 4 }, "rate_limited": 0, "budget_exceeded": 0, "circuit_open": 0 },
+    "event_counts": { "rate_limited": 0, "budget_exceeded": 0, "circuit_open": 0, "content_safety": 0, "total": 0 }
+  }
+}
+```
+
+### GET /policy — additions (`ai_service`)
+
+`GET /policy` (schema `policy.v1`) now includes an `ai_service` disclosure block
+so clients can show the active safeguards and their config:
+
+```json
+{
+  "ai_service": {
+    "content_safety": { "enabled": true, "is_mock": true, "status": "planned_mock", "provider": "mock", "can_claim_real_ai": false },
+    "rate_limit": { "algorithm": "token_bucket", "default_capacity": 1000, "default_refill_per_sec": 100 },
+    "retry": { "max_attempts": 3, "base_ms": 200, "max_ms": 2000, "factor": 2.0, "jitter_ratio": 0.5 },
+    "circuit_breaker": { "failure_threshold": 5, "cooldown_ms": 30000 },
+    "budget": { "session_tokens": 20000, "daily_tokens": 100000 }
+  }
+}
+```
+
+### New error codes
+
+| HTTP | `error` | Trigger |
+| --- | --- | --- |
+| `400` | `content_safety_violation` | input/output moderation (mock heuristic) flags self-harm / violence / sexual / clinical-overreach / PII-leak / prompt-injection |
+| `429` | `rate_limit_exceeded` | the per-kind token bucket (or sliding window) is exhausted; includes a `Retry-After` header |
+| `429` | `budget_exceeded` | session or daily token budget exhausted (distinguished from rate-limit only by the `error` field) |
+| `503` | `circuit_open` | the per-kind circuit breaker is open after sustained failures |
+
+These join the existing codes. The **protocol-conflict clarification (hard)**
+is preserved:
+
+- `content_safety_violation` → **HTTP `400`** (NOT `422`).
+- `clinical_boundary_violation` → **HTTP `422`** (unchanged).
+- The two are distinguished **by the `error` field**, never by HTTP status
+  alone. `422` stays reserved for `clinical_boundary_violation`; `400` stays
+  reserved for `content_safety_violation` / `unknown_persona`.
+
+#### Example: content-safety rejection (400)
+
+```json
+{
+  "error": "content_safety_violation",
+  "kind": "self_harm",
+  "message": "content safety (self_harm) violation detected in input"
+}
+```
+
+#### Example: rate-limit rejection (429 + Retry-After)
+
+```json
+{
+  "error": "rate_limit_exceeded",
+  "kind": "llm",
+  "remaining": 0,
+  "reset_at": "2026-07-21T00:00:05+00:00",
+  "message": "rate limit exceeded for llm"
+}
+```
+HTTP header: `Retry-After: 5`
+
+#### Deliberate partition: clinical vs content-safety
+
+`clinical_overreach` (content safety) matches **only** a provider *claiming
+clinical authority* (e.g. "我是执业医生") or *emergency medical instructions*
+(e.g. "请立即拨打120"). It deliberately does **not** overlap with
+`clinical_guard`'s `diagnosis_treatment` category ("我判断你得了抑郁症…"). A
+clinical diagnosis reply is therefore caught by `clinical_guard` → `422
+clinical_boundary_violation`, never by content safety → `400`.
+
+### POST /session/message and POST /session/voice-message — gates (additive)
+
+The Stage 1 gates (clinical `422`, age/consent `403`, unknown-persona `400`)
+are unchanged. Stage 4 adds, before and after the provider call, the
+rate-limit / budget / content-safety / retry-circuit cross-cutting above. A
+violation short-circuits with its explicit error and the request is never
+returned as a disguised success.
+
+### POST /asr/transcribe — cross-cutting (additive)
+
+ASR now also applies the rate-limit (per-`asr` bucket) and content-safety
+(input) checks, consistent with the LLM path. A deferred/real ASR provider that
+raises is surfaced as `503` (no silent mock). The existing `provider_not_ready`
+(503) behavior for misconfigured real providers is unchanged.
+
+### Config keys (Stage 4)
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `AI_COMPANION_CONTENT_SAFETY_PROVIDER` | `mock` | content-safety provider (mock heuristic; real is deferred) |
+| `AI_COMPANION_CONTENT_SAFETY_ENABLED` | `true` | `false` → pass-through provider (still `is_mock=true`) |
+| `AI_COMPANION_RATE_LIMIT_ALGO` | `token_bucket` | `sliding_window` selects the P1 algorithm (per kind) |
+| `AI_COMPANION_RATE_LIMIT_LLM_CAPACITY` | `1000` | LLM token-bucket capacity (prototype default; tune down for production, e.g. `20`) |
+| `AI_COMPANION_RATE_LIMIT_LLM_REFILL_PER_SEC` | `100` | LLM refill rate (prototype default; e.g. `2`) |
+| `AI_COMPANION_RATE_LIMIT_LLM_WINDOW_MS` | `60000` | LLM sliding-window size (when `sliding_window` selected) |
+| `AI_COMPANION_RATE_LIMIT_ASR_CAPACITY` | `1000` | ASR token-bucket capacity |
+| `AI_COMPANION_RATE_LIMIT_ASR_REFILL_PER_SEC` | `100` | ASR refill rate |
+| `AI_COMPANION_RATE_LIMIT_ASR_WINDOW_MS` | `60000` | ASR sliding-window size |
+| `AI_COMPANION_RATE_LIMIT_TTS_CAPACITY` | `1000` | TTS token-bucket capacity |
+| `AI_COMPANION_RATE_LIMIT_TTS_REFILL_PER_SEC` | `100` | TTS refill rate |
+| `AI_COMPANION_RATE_LIMIT_TTS_WINDOW_MS` | `60000` | TTS sliding-window size |
+| `AI_COMPANION_AI_RETRY_MAX_ATTEMPTS` | `3` | retry ceiling (total invocations) |
+| `AI_COMPANION_AI_RETRY_BASE_MS` | `200` | backoff base |
+| `AI_COMPANION_AI_RETRY_MAX_MS` | `2000` | backoff ceiling |
+| `AI_COMPANION_AI_RETRY_FACTOR` | `2` | exponential backoff factor |
+| `AI_COMPANION_AI_RETRY_JITTER_RATIO` | `0.5` | full-jitter ratio |
+| `AI_COMPANION_AI_CIRCUIT_FAILURE_THRESHOLD` | `5` | consecutive failures to open the breaker |
+| `AI_COMPANION_AI_CIRCUIT_COOLDOWN_MS` | `30000` | open-breaker cooldown before auto-recover |
+| `AI_COMPANION_BUDGET_SESSION_TOKENS` | `20000` | session token budget (`0`/negative disables) |
+| `AI_COMPANION_BUDGET_DAILY_TOKENS` | `100000` | daily token budget (`0`/negative disables) |
+| `AI_COMPANION_WHISPER_API_BASE` / `AI_COMPANION_WHISPER_API_KEY` | (none) | required config for a real whisper ASR (deferred until implemented) |
+| `AI_COMPANION_AZURE_SPEECH_ENDPOINT` / `AI_COMPANION_AZURE_SPEECH_KEY` | (none) | required config for real azure ASR/TTS (deferred until implemented) |
+
+### Hard rules
+
+- **No silent degradation**: rate-limit, budget, content-safety, and circuit
+  breakers all surface explicit errors; a deferred/real ASR/TTS provider that
+  raises is a `503`, never a mock success.
+- **Content safety is mock**: the heuristic provider is always `is_mock=true`
+  and discloses it everywhere (`/policy`, `/diagnostics`, `/ai/status`). It
+  claims no real moderation AI.
+- **Budget**: a `0`/negative limit is an explicit **disable** (not a silent
+  "unlimited" pass); the caller still sees the limit.
+- **Metrics are in-memory only**: they reset on restart and are not persisted
+  to `state.json`; the `aiServiceEvents` ring buffer (most-recent 10) is the
+  only persisted AI-service signal.
+- **Provider boundaries are not bypassed**: cross-cutting code wraps
+  `providers/*` / `asr/*` / `tts/*` entity methods; it never edits them.
+- **Clinical/age/consent gates untouched** (Stage 1 remains authoritative).
+
+
 

@@ -4,7 +4,8 @@
 This module owns the response protocol. Replacing the mock rules with a real
 LLM provider should happen here, not in the HTTP server.
 
-Stage 4 additions:
+Stage 4 additions (cross-cutting AI-service orchestration, applied ONLY around
+the provider call -- the ``providers/*`` entity methods are never modified):
 - persona resolution through ``services.persona.PersonaRegistry`` (unknown
   personas raise ``PersonaNotFoundError`` before any provider call);
 - a post-provider whitelist check so a real provider's out-of-contract reply is
@@ -12,8 +13,11 @@ Stage 4 additions:
 - a lazy ``SessionPhaseTracker`` that derives ``awake``/``idle``/``sleeping``
   from ``state["lastInteractionAt"]`` (no background thread);
 - wake orchestration: an idle/sleeping session forces ``avatar_state="waking"``
-  and a lightweight greeting injected by this layer (homecoming keeps the
-  provider text/action untouched).
+  and a lightweight greeting injected by this layer.
+- Stage 4 AI-service cross-cutting: rate limit -> budget precheck -> content
+  safety (input) -> retry/circuit breaker -> provider -> content safety (output)
+  -> metrics -> budget add -> clinical guard. The "real provider failure -> 503
+  + degradation, never a silent mock success" semantic is preserved.
 """
 
 from __future__ import annotations
@@ -25,19 +29,37 @@ from datetime import datetime, timedelta, timezone
 from itertools import count
 from typing import Any
 
+from services.ai_metrics import record_error, record_request, record_tokens
 from services.clinical_guard import ClinicalGuard
 from services.consent_ledger import ConsentLedger, ConsentScope
+from services.content_safety import (
+    ContentSafetyViolationError,
+    get_content_safety_provider,
+)
+from services.cost_control import budget_tracker, estimate_tokens
 from services.device_commands import (
     filter_supported_device_commands,
     validate_device_command,
     validate_execution_options,
 )
-from services.event_log import record_clinical_intercept, record_provider_degradation
-from services.exceptions import AgeConsentRequired, ClinicalBoundaryViolation
+from services.event_log import (
+    record_ai_service_event,
+    record_clinical_intercept,
+    record_provider_degradation,
+)
+from services.exceptions import (
+    AgeConsentRequired,
+    CircuitOpenError,
+    ClinicalBoundaryViolation,
+    RateLimitExceededError,
+    BudgetExceededError,
+)
 from services.memory_export import MemoryExporter, default_retention_ms
 from services.persona import DEFAULT_PERSONA, PersonaNotFoundError, PersonaProfile, PersonaRegistry
 from services.providers import get_llm_provider
 from services.providers.mock import MockLLMProvider
+from services.rate_limit import rate_limiter
+from services.retry import with_provider_call
 from services.tts import get_tts_provider
 from services.tts.mock import MockTTSProvider
 
@@ -327,21 +349,72 @@ def handle_session_message(
     phase = SessionPhaseTracker.derive_phase(state.get("lastInteractionAt"), now)
 
     provider = get_llm_provider()
+
+    # ------------------------------------------------------------------ #
+    # Stage 4: cross-cutting AI-service orchestration (wrap ONLY the call).
+    # Order: rate_limit -> budget precheck -> content safety (input) ->
+    # retry/circuit -> provider -> content safety (output) -> metrics ->
+    # budget add -> (clinical guard below).
+    # ------------------------------------------------------------------ #
+    start_ts = time.monotonic()
+    in_tokens = estimate_tokens(text)
+
+    # 1) Rate limit (per provider kind).
+    allowed, remaining, reset_at = rate_limiter.acquire("llm")
+    if not allowed:
+        record_ai_service_event(state, "rate_limited", "llm")
+        from services.ai_metrics import record_rate_limited
+
+        record_rate_limited()
+        ai_metrics_record_error(start_ts)
+        raise RateLimitExceededError(kind="llm", remaining=remaining, reset_at=reset_at)
+
+    # 2) Budget precheck (no tokens consumed yet).
+    budget_allowed, budget_kind = budget_tracker.check_budget(state, in_tokens, 0)
+    if not budget_allowed:
+        record_ai_service_event(state, "budget_exceeded", budget_kind)
+        from services.ai_metrics import record_budget_exceeded
+
+        record_budget_exceeded()
+        ai_metrics_record_error(start_ts)
+        raise BudgetExceededError(budget_kind=budget_kind)
+
+    # 3) Content safety: input moderation (before the provider).
+    cs_provider = get_content_safety_provider()
+    input_verdict = cs_provider.check_input(text, persona)
+    if not input_verdict.allowed:
+        record_ai_service_event(state, "content_safety", input_verdict.kind)
+        ai_metrics_record_error(start_ts)
+        raise ContentSafetyViolationError(kind=input_verdict.kind, reason=input_verdict.reason)
+
+    # 4) Provider call wrapped with retry + circuit breaker.
     fallback_error: str | None = None
     try:
-        reply = provider.generate(
-            text=text,
-            nickname=nickname,
-            persona=persona,
-            summary_memory=list(state.get("summaryMemory", [])),
+        reply = with_provider_call(
+            "llm",
+            lambda: provider.generate(
+                text=text,
+                nickname=nickname,
+                persona=persona,
+                summary_memory=list(state.get("summaryMemory", [])),
+            ),
         )
-    except Exception as exc:  # Keep mock prototype resilient without hiding real provider failures.
+    except CircuitOpenError as exc:
+        record_ai_service_event(state, "circuit_open", exc.kind)
+        from services.ai_metrics import record_circuit_open
+
+        record_circuit_open()
+        ai_metrics_record_error(start_ts)
+        raise
+    except Exception as exc:  # noqa: BLE001
+        # Real provider degraded: record it (no silent mock success), then
+        # surface the failure. Mock provider failure falls back to mock.
         if provider.name != "mock":
-            # A real provider degraded: record it (no silent mock success), then
-            # surface the failure so the HTTP layer can return 503.
             record_provider_degradation(state, "llm", f"{type(exc).__name__}: {exc}")
+            ai_metrics_record_error(start_ts)
             raise
         fallback_error = f"{type(exc).__name__}: {exc}"
+        record_provider_degradation(state, "llm", fallback_error)
         provider = MockLLMProvider()
         reply = provider.generate(
             text=text,
@@ -349,6 +422,20 @@ def handle_session_message(
             persona=persona,
             summary_memory=list(state.get("summaryMemory", [])),
         )
+
+    # 5) Content safety: output moderation (before clinical guard).
+    output_verdict = cs_provider.check_output(reply.get("text", ""), persona)
+    if not output_verdict.allowed:
+        record_ai_service_event(state, "content_safety", output_verdict.kind)
+        ai_metrics_record_error(start_ts)
+        raise ContentSafetyViolationError(kind=output_verdict.kind, reason=output_verdict.reason)
+
+    # 6) Record metrics + consume budget.
+    out_tokens = estimate_tokens(reply.get("text", ""))
+    latency_ms = (time.monotonic() - start_ts) * 1000
+    record_request(latency_ms)
+    record_tokens(in_tokens, out_tokens)
+    budget_tracker.add_usage(state, in_tokens, out_tokens)
 
     # Enforce the persona whitelist on the provider reply: a real provider
     # returning an out-of-whitelist action/emotion is an explicit error.
@@ -491,3 +578,9 @@ def handle_session_message(
         device={"id": device_id, "capabilities": device_capabilities},
         state=state,
     )
+
+
+def ai_metrics_record_error(start_ts: float) -> None:
+    """Record latency + one error for an AI-service hard failure."""
+    record_request((time.monotonic() - start_ts) * 1000)
+    record_error()

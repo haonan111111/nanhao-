@@ -155,3 +155,63 @@ def device_event_count(state: dict[str, Any]) -> int:
     """Return the number of retained device-communication events."""
     events = state.get("deviceCommEvents")
     return len(events) if isinstance(events, list) else 0
+
+
+# --------------------------------------------------------------------------- #
+# Stage 4: AI-service event ring buffer
+# --------------------------------------------------------------------------- #
+def record_ai_service_event(
+    state: dict[str, Any],
+    kind: str,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Append an AI-service event and return the appended record.
+
+    Curated AI-service events (rate_limited / budget_exceeded / circuit_open /
+    content_safety / provider-... ) live in ``state["aiServiceEvents"]`` so
+    ``/diagnostics`` (``ai_service`` block) and ``/ai/status`` can disclose the
+    most recent incident without touching raw, sensitive streams.
+
+    The record only contains ``time`` / ``kind`` / ``reason`` -- never tokens,
+    secrets, or conversation plaintext.
+    """
+    _ensure_list(state, "aiServiceEvents")
+    record: dict[str, Any] = {
+        "time": utc_now(),
+        "kind": kind,
+        "reason": reason,
+    }
+    state["aiServiceEvents"].append(record)
+    state["aiServiceEvents"] = state["aiServiceEvents"][-MAX_EVENTS:]
+    return record
+
+
+def latest_ai_service_event(state: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the most recent AI-service event, or ``None``."""
+    events = state.get("aiServiceEvents")
+    if isinstance(events, list) and events:
+        return events[-1]
+    return None
+
+
+def ai_service_event_count(state: dict[str, Any]) -> int:
+    """Return the number of retained AI-service events."""
+    events = state.get("aiServiceEvents")
+    return len(events) if isinstance(events, list) else 0
+
+
+def ai_service_event_summary(state: dict[str, Any], kind: str) -> dict[str, Any]:
+    """Return ``{"count": int, "last_event": dict | None}`` for one event kind.
+
+    Used by ``/diagnostics`` ``ai_service`` block to show per-kind counters
+    (``rate_limited`` / ``budget_exceeded`` / ``circuit_open``) without scanning
+    the whole stream elsewhere.
+    """
+    events = state.get("aiServiceEvents")
+    if not isinstance(events, list):
+        return {"count": 0, "last_event": None}
+    filtered = [event for event in events if event.get("kind") == kind]
+    return {
+        "count": len(filtered),
+        "last_event": filtered[-1] if filtered else None,
+    }
