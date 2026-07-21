@@ -26,6 +26,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from services.crypto_store import CryptoStore
+from services.exceptions import DecryptionError
+from services.key_manager import KeyManager
 from services.policy_version import PolicyVersion
 
 
@@ -35,6 +38,19 @@ SCHEMA_VERSION = "consents.v1"
 # matches server.DATA_DIR (software-prototype/runtime-data).
 CONSENTS_DIR = Path(__file__).resolve().parents[2] / "runtime-data"
 DEFAULT_CONSENTS_FILE = CONSENTS_DIR / "consents.json"
+
+
+def _master_key() -> bytes:
+    """Return the device master key, ensuring one exists (device mode).
+
+    See :func:`device_pairing._master_key` for the rationale: the
+    server ensures the key at startup, but the ledger is also exercised
+    directly by unit tests, so we ensure it here. Passphrase mode
+    stays loced and ``get_key()`` raises ``KeyLocedError`` honestly.
+    """
+    km = KeyManager.get_default()
+    km.ensure()
+    return km.get_key()
 
 
 class ConsentScope(str, Enum):
@@ -93,17 +109,32 @@ class ConsentLedger:
 
     @classmethod
     def load(cls, path: Path) -> "ConsentLedger":
-        """Load a ledger from ``path``; return an empty ledger if absent/corrupt."""
+        """Load a ledger from ``path``; return an empty ledger if absent.
+
+        At-rest envelope (Stage7, P1-3): if the file is an encrypted
+        envelope, decrypt it with the master key; a HMAC mismatch
+        raises ``DecryptionError`` (NEVER silently returning an empty
+        ledger -- tampering must surface). Legacy plaintext JSON
+        (pre-Stage7) is accepted as-is.
+        """
         path = Path(path)
         if not path.exists():
             return cls(path, [])
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+            raw = path.read_text(encoding="utf-8")
+        except OSError:
             return cls(path, [])
+        if CryptoStore.is_envelope(raw):
+            mk = _master_key()
+            data = CryptoStore.decrypt(raw, mk)
+        else:
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                return cls(path, [])
         records = [
             ConsentRecord.from_dict(item)
-            for item in raw.get("records", [])
+            for item in data.get("records", [])
             if isinstance(item, dict)
         ]
         return cls(path, records)
@@ -193,15 +224,20 @@ class ConsentLedger:
         }
 
     def _persist(self) -> None:
+        """Persist the ledger as an encrypted at-rest envelope (Stage7, P1-3).
+
+        Same MK as ``state.json``. ``get_key()`` raises ``KeyLockedError``
+        in passphrase mode (mapped to HTTP 423 by the server wrapper); we
+        let it propagate rather than silently writing plaintext.
+        """
         self._path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "schema_version": SCHEMA_VERSION,
             "records": [record.to_dict() for record in self._records],
         }
-        self._path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        mk = _master_key()
+        envelope = CryptoStore.encrypt(payload, mk)
+        self._path.write_text(envelope, encoding="utf-8")
 
 
 def _clear_default_file_for_tests() -> None:

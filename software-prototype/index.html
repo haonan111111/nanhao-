@@ -275,7 +275,62 @@
       </div>
     </div>
 
+    <!-- Stage 7 (sellable): unlock key modal (P0-2) -->
+    <div id="unlockModal" class="overlay" role="dialog" aria-modal="true" aria-labelledby="unlockTitle" tabindex="-1" hidden>
+      <div class="modal-card">
+        <h2 id="unlockTitle">解锁数据密钥</h2>
+        <p class="delete-scope">数据使用口令保护；输入口令以解锁（解锁不会更改口令）。</p>
+        <label class="delete-confirm-label">口令：
+          <input id="unlockPassphrase" type="password" autocomplete="off" aria-label="输入数据口令">
+        </label>
+        <div class="modal-nav">
+          <button id="unlockCancelBtn" type="button" class="secondary" aria-label="取消解锁">取消</button>
+          <button id="unlockConfirmBtn" type="button" aria-label="确认解锁">解锁</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stage 7 (sellable): set / change data passphrase modal (P0-2) -->
+    <div id="passphraseModal" class="overlay" role="dialog" aria-modal="true" aria-labelledby="passphraseTitle" tabindex="-1" hidden>
+      <div class="modal-card">
+        <h2 id="passphraseTitle">设置 / 修改数据口令</h2>
+        <p class="delete-scope">口令用于包裹设备密钥；忘记口令将无法恢复已加密数据（可重置清空）。口令本身不落盘。</p>
+        <label class="delete-confirm-label">原口令（可选）：
+          <input id="passphraseOld" type="password" autocomplete="off" aria-label="原口令">
+        </label>
+        <label class="delete-confirm-label">新口令：
+          <input id="passphraseNew" type="password" autocomplete="new-password" aria-label="新口令">
+        </label>
+        <label class="delete-confirm-label">确认新口令：
+          <input id="passphraseNewConfirm" type="password" autocomplete="new-password" aria-label="确认新口令">
+        </label>
+        <p id="passphraseMsg" class="memory-honest" aria-live="polite"></p>
+        <div class="modal-nav">
+          <button id="passphraseCancelBtn" type="button" class="secondary" aria-label="取消">取消</button>
+          <button id="passphraseConfirmBtn" type="button" aria-label="保存口令">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stage 7 (sellable): crypto-erasure confirm modal (P0-4) -->
+    <div id="eraseModal" class="overlay" role="dialog" aria-modal="true" aria-labelledby="eraseTitle" tabindex="-1" hidden>
+      <div class="modal-card">
+        <h2 id="eraseTitle">加密擦除（不可恢复）</h2>
+        <p class="delete-scope">将加密擦除全部数据：销毁主密钥（已有密文不可恢复）+ 删除状态 / 同意 / 设备信任记录。此操作不可恢复，完成后将重置应用。</p>
+        <label class="delete-confirm-label">请输入「擦除」以确认：
+          <input id="eraseConfirmInput" type="text" autocomplete="off" aria-label="输入擦除以确认">
+        </label>
+        <p id="eraseMsg" class="memory-honest" aria-live="polite"></p>
+        <div class="modal-nav">
+          <button id="eraseCancelBtn" type="button" class="secondary" aria-label="取消擦除">取消</button>
+          <button id="eraseConfirmBtn" type="button" class="danger" aria-label="确认擦除" disabled>确认擦除</button>
+        </div>
+      </div>
+    </div>
+
     <script src="frontend/asset-manifest.js"></script>
+    <script src="frontend/crypto.js"></script>
+    <script src="frontend/security.js"></script>
     <script src="frontend/avatar.js"></script>
     <script src="frontend/setup-wizard.js"></script>
     <script src="frontend/consent.js"></script>

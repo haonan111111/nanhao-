@@ -51,14 +51,18 @@ from services.exceptions import (
     CircuitOpenError,
     ClinicalBoundaryViolation,
     ContentSafetyViolationError,
+    DecryptionError,
     DeviceNotPairedError,
     FirmwareApplyError,
     FirmwareDescriptorError,
+    KeyLockedError,
     PairingError,
     RateLimitExceededError,
 )
 from services.firmware_update import FirmwareManager, load_firmware_descriptor
 from services.memory_export import MemoryExporter
+from services.crypto_store import CryptoStore
+from services.key_manager import KeyManager
 from services.persona import DEFAULT_PERSONA, PersonaNotFoundError, PersonaRegistry
 from services.policy_version import PolicyVersion
 from services.provider_status import build_provider_status
@@ -154,17 +158,42 @@ DEFAULT_STATE: dict[str, Any] = {
 
 
 def load_state() -> dict[str, Any]:
+    """Load runtime state, transparently decrypting the at-rest envelope.
+
+    Migration (honest, no data loss): existing plaintext ``state.json``
+    files are detected as legacy and returned as-is; the NEXT
+    ``save_state`` overwrites them with a ciphertext envelope, so no
+    legacy plaintext is ever mis-judged as tampering (which would
+    wrongly raise ``DecryptionError``).
+    """
     if not STATE_FILE.exists():
         return json.loads(json.dumps(DEFAULT_STATE, ensure_ascii=False))
+    raw = STATE_FILE.read_text(encoding="utf-8")
+    if CryptoStore.is_envelope(raw):
+        # Encrypted at-rest envelope -> requires the master key. May raise
+        # DecryptionError (tamper/wrong key) -> mapped to HTTP 500 by
+        # the do_* wrappers; never silently downgraded to plaintext.
+        mk = KeyManager.get_default().get_key()
+        return CryptoStore.decrypt(raw, mk)
+    # Legacy plaintext JSON (pre-Stage7) -> return as-is.
     try:
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        return json.loads(raw)
     except (FileNotFoundError, json.JSONDecodeError):
         return json.loads(json.dumps(DEFAULT_STATE, ensure_ascii=False))
 
 
 def save_state(state: dict[str, Any]) -> None:
+    """Persist runtime state as an encrypted at-rest envelope."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Stage7 (P1-1): auto-purge expired data before writing.
+    try:
+        MemoryExporter.purge_expired(state)
+    except Exception:
+        pass
+    km = KeyManager.get_default()
+    mk = km.get_key()  # raises KeyLockedError if locked
+    envelope = CryptoStore.encrypt(state, mk)
+    STATE_FILE.write_text(envelope, encoding="utf-8")
 
 
 def json_response(
@@ -1212,6 +1241,16 @@ def build_policy(state: dict[str, Any]) -> dict[str, Any]:
 class PrototypeHandler(SimpleHTTPRequestHandler):
     server_version = SERVER_VERSION
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # Stage7: ensure a device-bound master key exists before any request
+        # touches at-rest state / ledgers. ``main()`` also calls this, but
+        # self-initializing keeps the handler correct when it is started
+        # directly (e.g. by the API unit tests) without the full bootstrap.
+        # ``ensure()`` is idempotent: device mode leaves the key unlocked;
+        # passphrase mode keeps it locked (the caller maps that to HTTP 423).
+        super().__init__(*args, **kwargs)
+        KeyManager.get_default().ensure()
+
     def translate_path(self, path: str) -> str:
         parsed = urlparse(path)
         clean = parsed.path.lstrip("/") or "index.html"
@@ -1233,11 +1272,29 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
+        try:
+            self._do_get_body()
+        except KeyLockedError:
+            json_response(
+                self, {"error": "key_locked", "reason": "locked"}, status=423
+            )
+        except DecryptionError:
+            json_response(
+                self,
+                {"error": "data_unavailable", "reason": "decryption_failed"},
+                status=500,
+            )
+
+    def _do_get_body(self) -> None:
         parsed = urlparse(self.path)
         state = load_state()
 
         if parsed.path == "/health":
             json_response(self, {"ok": True, "service": "software-prototype", "time": utc_now()})
+            return
+
+        if parsed.path == "/security/status":
+            self._handle_security_status()
             return
 
         if parsed.path == "/diagnostics":
@@ -1277,7 +1334,15 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/memory/export":
             query = parse_qs(parsed.query)
             anonymize = query.get("anonymize", ["false"])[0].strip().lower() == "true"
-            json_response(self, MemoryExporter.export(state, anonymize=anonymize))
+            passphrase = query.get("passphrase", [""])[0].strip() or None
+            # P0-5: attach HMAC integrity (signed with the unlocked MK).
+            mk = KeyManager.get_default().get_key()
+            json_response(
+                self,
+                MemoryExporter.export(
+                    state, anonymize=anonymize, passphrase=passphrase, master_key=mk
+                ),
+            )
             return
 
         if parsed.path == "/consents":
@@ -1324,9 +1389,45 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self) -> None:
+        try:
+            self._do_post_body()
+        except KeyLockedError:
+            json_response(
+                self, {"error": "key_locked", "reason": "locked"}, status=423
+            )
+        except DecryptionError:
+            json_response(
+                self,
+                {"error": "data_unavailable", "reason": "decryption_failed"},
+                status=500,
+            )
+
+    def _do_post_body(self) -> None:
         parsed = urlparse(self.path)
-        state = load_state()
         body = parse_body(self)
+
+        # --- Stage7 security endpoints that do NOT require an unlocked key ---
+        if parsed.path == "/security/unlock":
+            self._handle_security_unlock(body)
+            return
+        if parsed.path == "/security/passphrase":
+            self._handle_security_passphrase(body)
+            return
+
+        state = load_state()
+
+        # --- Stage7 security endpoints (require an unlocked key) ---
+        if parsed.path == "/security/rotate-key":
+            self._handle_security_rotate()
+            return
+
+        if parsed.path == "/security/erase":
+            self._handle_security_erase()
+            return
+
+        if parsed.path == "/security/verify-export":
+            self._handle_security_verify_export(body)
+            return
 
         if parsed.path == "/session/message":
             text = str(body.get("text", "")).strip()
@@ -1626,7 +1727,16 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/memory/export":
             anonymize = str(body.get("anonymize", False))
             anonymize = str(anonymize).strip().lower() in ("1", "true", "yes", "on")
-            json_response(self, MemoryExporter.export(state, anonymize=anonymize))
+            passphrase = body.get("passphrase")
+            passphrase = str(passphrase).strip() if passphrase else None
+            # P0-5: attach HMAC integrity (signed with the unlocked MK).
+            mk = KeyManager.get_default().get_key()
+            json_response(
+                self,
+                MemoryExporter.export(
+                    state, anonymize=anonymize, passphrase=passphrase, master_key=mk
+                ),
+            )
             return
 
         if parsed.path == "/memory/summary":
@@ -1867,6 +1977,20 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
         json_response(self, {"error": "not found"}, status=404)
 
     def do_DELETE(self) -> None:
+        try:
+            self._do_delete_body()
+        except KeyLockedError:
+            json_response(
+                self, {"error": "key_locked", "reason": "locked"}, status=423
+            )
+        except DecryptionError:
+            json_response(
+                self,
+                {"error": "data_unavailable", "reason": "decryption_failed"},
+                status=500,
+            )
+
+    def _do_delete_body(self) -> None:
         parsed = urlparse(self.path)
         state = load_state()
 
@@ -1905,7 +2029,103 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
         json_response(self, {"error": "not found"}, status=404)
 
 
+    # ------------------------------------------------------------------ #
+    # Stage7 (sellable): security endpoints (/security/*)
+    # ------------------------------------------------------------------ #
+    def _handle_security_status(self) -> None:
+        """GET /security/status -- readable even while locked."""
+        km = KeyManager.get_default()
+        try:
+            retention_ms = MemoryExporter.default_retention_ms()
+        except Exception:
+            retention_ms = 30 * 24 * 60 * 60 * 1000
+        json_response(
+            self,
+            {
+                "encryption_enabled": True,
+                "algorithm": "stdlib-aead-v1",
+                "key_source": km.key_source(),
+                "passphrase_set": km.passphrase_set,
+                "locked": km.locked,
+                "retention": {
+                    "full_history_ms": retention_ms,
+                    "summary": "permanent",
+                    "auto_purge": True,
+                },
+            },
+        )
+
+    def _handle_security_unlock(self, body: dict[str, Any]) -> None:
+        """POST /security/unlock {passphrase} -- recovers the MK."""
+        km = KeyManager.get_default()
+        passphrase = str(body.get("passphrase", "")).strip()
+        if not passphrase:
+            json_response(
+                self,
+                {"error": "key_locked", "reason": "passphrase_required"},
+                status=400,
+            )
+            return
+        try:
+            km.unlock(passphrase)
+        except KeyLockedError as exc:
+            json_response(
+                self, {"error": "key_locked", "reason": exc.reason}, status=401
+            )
+            return
+        json_response(self, {"unlocked": True})
+
+    def _handle_security_passphrase(self, body: dict[str, Any]) -> None:
+        """POST /security/passphrase {passphrase, old_passphrase?}."""
+        km = KeyManager.get_default()
+        passphrase = str(body.get("passphrase", "")).strip()
+        old = body.get("old_passphrase")
+        old = str(old).strip() if old else None
+        try:
+            km.set_passphrase(passphrase, old=old)
+        except KeyLockedError as exc:
+            # Wrong old passphrase, or locked without old -> 401.
+            json_response(
+                self, {"error": "key_locked", "reason": exc.reason}, status=401
+            )
+            return
+        json_response(self, {"ok": True})
+
+    def _handle_security_rotate(self) -> None:
+        """POST /security/rotate-key -- reencrypt every file under a new MK."""
+        km = KeyManager.get_default()
+        # get_key() raises KeyLockedError -> mapped to 423 by the wrapper.
+        km.get_key()
+        reencrypted = km.rotate()
+        json_response(self, {"rotated": True, "files_reencrypted": reencrypted})
+
+    def _handle_security_erase(self) -> None:
+        """POST /security/erase -- crypto-erasure (P0-4)."""
+        km = KeyManager.get_default()
+        # get_key() raises KeyLockedError -> mapped to 423 by the wrapper.
+        km.get_key()
+        km.erase()
+        json_response(self, {"erased": True, "unrecoverable": True})
+
+    def _handle_security_verify_export(self, body: dict[str, Any]) -> None:
+        """POST /security/verify-export {export} -- integrity check."""
+        km = KeyManager.get_default()
+        # Requires the (unlocked) MK to recompute the HMAC.
+        mk = km.get_key()  # KeyLockedError -> 423 wrapper
+        export = body.get("export") if isinstance(body, dict) else None
+        if not isinstance(export, dict):
+            json_response(
+                self, {"valid": False, "reason": "export_required"}, status=400
+            )
+            return
+        valid, reason = MemoryExporter.verify(export, mk)
+        json_response(self, {"valid": valid, "reason": reason})
+
+
 def main() -> None:
+    # Stage7: ensure a device-bound master key exists (creates
+    # runtime-data/keys/master.key with 0o600 perms on first run).
+    KeyManager.get_default().ensure()
     host = "127.0.0.1"
     port = 8787
     server = ThreadingHTTPServer((host, port), PrototypeHandler)

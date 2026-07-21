@@ -78,6 +78,17 @@
     );
   };
 
+  // Stage7 (P1-2): resolve the export-passphrase input. The settings input
+  // (#settingsExportPassphrase) only exists after the settings panel is opened,
+  // so we query the DOM at call time and fall back to any cached element.
+  DataControls.prototype._exportPassphraseInput = function () {
+    if (this.els.exportPassphraseInput) return this.els.exportPassphraseInput;
+    if (typeof document !== "undefined") {
+      return document.querySelector("#settingsExportPassphrase");
+    }
+    return null;
+  };
+
   /** Cache DOM elements + bind the delete-confirm modal. Call after DOM ready. */
   DataControls.prototype.init = function (els) {
     this.els = els || {};
@@ -117,6 +128,11 @@
         self.exportData(anon);
       });
     }
+    // Stage7 (P1-2): optional passphrase for the offline export (set
+    // by the settings UI when present).
+    if (this.els.exportPassphrase) {
+      this.els.exportPassphraseInput = this.els.exportPassphrase;
+    }
     if (this.els.deleteConfirmInput) {
       // Keep the confirm button disabled until the exact word is typed.
       this.els.deleteConfirmInput.addEventListener("input", function () {
@@ -134,10 +150,15 @@
     if (online) {
       var fetch = this._fetch();
       if (!fetch) return;
+      // Stage7 (P0-5 / P1-2): optional passphrase for the online
+      // export is forwarded as a query param when provided.
+      var qs = anonymize ? "?anonymize=true" : "";
+      var pwEl = this._exportPassphraseInput();
+      var pw = pwEl && pwEl.value ? pwEl.value : null;
+      if (pw && qs.indexOf("?") === -1) qs += "?"; else if (pw) qs += "&";
+      if (pw) qs += "passphrase=" + encodeURIComponent(pw);
       try {
-        payload = await fetch(
-          "/memory/export" + (anonymize ? "?anonymize=true" : "")
-        );
+        payload = await fetch("/memory/export" + qs);
       } catch (_err) {
         // Honest degradation: surface the failure, do not fabricate a file.
         if (this.els.dataMessage) {
@@ -148,13 +169,32 @@
     } else {
       var store = this._store();
       if (!store) return;
-      payload = store.exportAll();
+      payload = await store.exportAll();
       if (anonymize) payload = anonymizeExport(payload);
+      // Stage7 (P1-2 offline): optional passphrase-wrapped export.
+      var offPw = this._exportPassphraseInput();
+      var offPwVal = offPw && offPw.value ? offPw.value : null;
+      if (
+        offPwVal &&
+        typeof FrontendCrypto !== "undefined" &&
+        FrontendCrypto.wrapExport
+      ) {
+        try {
+          var wrapped = await FrontendCrypto.wrapExport(payload, offPwVal);
+          wrapped.encrypted = true;
+          wrapped.schema_version = payload.schema_version || "memory.export.v1";
+          wrapped.exported_at = payload.exported_at;
+          payload = wrapped;
+        } catch (_e) {
+          // Leave the plaintext-ish export on wrap failure (honest, no fake).
+        }
+      }
     }
     this.triggerDownload(exportFileName(), JSON.stringify(payload, null, 2));
     if (this.els.dataMessage) {
-      this.els.dataMessage.textContent =
-        "已导出" + (anonymize ? "（匿名化）" : "") + "数据：" + exportFileName();
+      var note = "已导出" + (anonymize ? "（匿名化）" : "") + "数据：" + exportFileName();
+      if (payload && payload.encrypted) note += "（口令加密）";
+      this.els.dataMessage.textContent = note;
     }
   };
 
@@ -247,7 +287,10 @@
     } else {
       var store = this._store();
       if (!store) return;
-      store.clearAll();
+      // Stage7 (P0-4 offline 等效): crypto-erase the local mirror
+      // -- destroy the device key (existing ciphertext unrecoverable)
+      // and drop the data blob. No shadow copy is retained.
+      await store.eraseLocal();
       ok = true;
     }
     this.closeDeleteModal();

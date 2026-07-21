@@ -87,6 +87,11 @@
     this.dataControls = options.dataControls || null;
     this.devicePairingView = options.devicePairingView || null;
     this.setFullMemoryEnabled = options.setFullMemoryEnabled || null;
+    // Stage7 (P0-2 / P0-4): security orchestration. securityController drives
+    // the /security/* endpoints; securityUi (provided by app.js) owns the
+    // modals + honest error mapping (decision #1: no silent degradation).
+    this.securityController = options.securityController || null;
+    this.securityUi = options.securityUi || null;
     this.els = {};
   }
 
@@ -138,6 +143,7 @@
       this._sectionAI(st) +
       this._sectionDevice() +
       this._sectionData() +
+      this._sectionSecurity(st) +
       this._sectionAbout(st);
     this._wire(body, st);
     // Device + consent refresh from backend.
@@ -224,7 +230,32 @@
       '<button id="settingsExportAnonBtn" type="button" class="secondary" aria-label="导出匿名化 JSON">导出（匿名）</button>' +
       '<button id="settingsDeleteBtn" type="button" class="danger" aria-label="删除我的数据">删除我的数据…</button>' +
       "</div>" +
+      '<label class="wizard-field">导出口令（可选，导出文件将用口令加密）：' +
+      '<input id="settingsExportPassphrase" type="password" autocomplete="off" aria-label="导出口令"></label>' +
       '<p id="settingsDataMessage" class="memory-honest" aria-live="polite"></p>' +
+      "</section>"
+    );
+  };
+
+  // Stage7 (P0-2 / P0-4): data-security section. Renders a live status block
+  // (filled by app.securityUi.refreshStatus) and the three security actions:
+  // set/change passphrase, rotate key, crypto-erasure. Online-only actions are
+  // disabled when offline (they map to backend concepts); crypto-erasure stays
+  // enabled because offline it maps to the local device-key destruction.
+  SettingsView.prototype._sectionSecurity = function (st) {
+    var online = !!(st && st.backendOnline);
+    return (
+      '<section class="settings-section" aria-expanded="true">' +
+      "<h3>数据与隐私 · 安全</h3>" +
+      '<div id="settingsSecurityStatus" class="security-status"></div>' +
+      '<div class="data-controls-row">' +
+      '<button id="settingsSetPassphraseBtn" type="button" aria-label="设置或修改数据口令"' +
+      (online ? "" : " disabled") + ">设置 / 修改数据口令</button>" +
+      '<button id="settingsRotateKeyBtn" type="button" class="secondary" aria-label="轮换密钥"' +
+      (online ? "" : " disabled") + ">轮换密钥</button>" +
+      '<button id="settingsEraseBtn" type="button" class="danger" aria-label="加密擦除全部数据">加密擦除（不可恢复）</button>' +
+      "</div>" +
+      '<p id="settingsSecurityMessage" class="memory-honest" aria-live="polite"></p>' +
       "</section>"
     );
   };
@@ -323,6 +354,31 @@
         trustBtn: body.querySelector("#settingsDeviceTrust"),
       };
       this.devicePairingView.init(this.devicePairingView.els);
+    }
+
+    // Stage7 (P0-2 / P0-4): security actions delegated to app.securityUi,
+    // which owns the modals + honest error mapping. The status block is
+    // populated by securityUi.refreshStatus() on each open.
+    if (self.securityUi) {
+      var secSet = body.querySelector("#settingsSetPassphraseBtn");
+      if (secSet) {
+        secSet.addEventListener("click", function () {
+          if (self.securityUi.openPassphraseModal) self.securityUi.openPassphraseModal();
+        });
+      }
+      var secRot = body.querySelector("#settingsRotateKeyBtn");
+      if (secRot) {
+        secRot.addEventListener("click", function () {
+          if (self.securityUi.rotateKey) self.securityUi.rotateKey();
+        });
+      }
+      var secErase = body.querySelector("#settingsEraseBtn");
+      if (secErase) {
+        secErase.addEventListener("click", function () {
+          if (self.securityUi.openEraseModal) self.securityUi.openEraseModal();
+        });
+      }
+      if (self.securityUi.refreshStatus) self.securityUi.refreshStatus();
     }
   };
 

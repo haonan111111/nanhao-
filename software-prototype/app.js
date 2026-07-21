@@ -792,6 +792,7 @@ let dataControls = null;
 let devicePairingView = null;
 let settingsView = null;
 let wizard = null;
+let securityController = null;
 
 function openSettings() {
   if (settingsView) settingsView.open();
@@ -811,6 +812,222 @@ function routeDataControl(action, opts) {
   if (action === "export") return dataControls.exportData(Boolean(opts && opts.anonymize));
   if (action === "delete") return dataControls.requestDelete();
   return null;
+}
+
+// --------------------------------------------------------------------------- //
+// Stage 7 (sellable): security orchestration (P0-2 / P0-4)
+// --------------------------------------------------------------------------- //
+// `securityUi` owns the security modals + honest error mapping and is handed to
+// SettingsView. Online actions hit the backend via SecurityController; offline
+// crypto-erasure maps to LocalStateStore.eraseLocal(). No silent degradation:
+// an HTTP error is surfaced in plain language (decision #1).
+function honestError(err) {
+  const status = err && typeof err.status === "number" ? err.status : 0;
+  if (status === 423) return "密钥已锁定，请先解锁。";
+  if (status === 401) return "口令错误。";
+  if (status === 400) return "请求无效。";
+  return err && err.message ? err.message : "未知错误";
+}
+
+function securityOnlineStatus(s) {
+  s = s || {};
+  const srcMap = { generated: "设备生成（未设口令）", restored: "已恢复", passphrase: "口令包裹" };
+  const src = srcMap[s.key_source] || s.key_source || "未知";
+  const rows = [
+    ["加密", s.encryption_enabled ? "已启用" : "未启用"],
+    ["算法", s.algorithm || "-"],
+    ["密钥来源", src],
+    ["口令保护", s.passphrase_set ? "已设置" : "未设置"],
+    ["密钥状态", s.locked ? "已锁定（需解锁）" : "已解锁"],
+  ];
+  let html = rows
+    .map(([k, v]) => '<p class="kv">' + escapeHtml(k) + "：" + escapeHtml(String(v)) + "</p>")
+    .join("");
+  if (s.retention && typeof s.retention === "object") {
+    const r = s.retention;
+    const days = r.full_history_ms ? Math.round(r.full_history_ms / (24 * 60 * 60 * 1000)) : 30;
+    html += '<p class="kv">完整历史保留：≤' + days + ' 天（到期自动清除）</p>';
+    html += '<p class="kv">摘要记忆：' + escapeHtml(r.summary || "permanent") + "</p>";
+  }
+  if (s.locked) {
+    html += '<p class="memory-honest">密钥已锁定。导出或轮换前需先在「设置 / 解锁」中解锁。</p>';
+  }
+  return html;
+}
+
+function securityOfflineStatus() {
+  return (
+    '<p class="kv">本地加密：AES-GCM-256（Web Crypto，零三方依赖）</p>' +
+    '<p class="kv">密钥：设备绑定（IndexedDB），不发送任何服务器</p>' +
+    '<p class="kv">口令：可在首次向导中附加（离线等价设备绑定）</p>' +
+    '<p class="memory-honest">离线（Local）模式下，导出口令加密与加密擦除作用于本地浏览器存储。</p>'
+  );
+}
+
+const securityUi = {
+  els: {},
+
+  refreshStatus: async function () {
+    const statusEl = this.els.status;
+    if (!statusEl) return;
+    if (!state.backendOnline) {
+      statusEl.innerHTML = securityOfflineStatus();
+      if (this.els.setPassphraseBtn) this.els.setPassphraseBtn.disabled = true;
+      if (this.els.rotateKeyBtn) this.els.rotateKeyBtn.disabled = true;
+      if (this.els.eraseBtn) this.els.eraseBtn.disabled = false; // local erase
+      return;
+    }
+    if (!securityController) return;
+    try {
+      const s = await securityController.status();
+      statusEl.innerHTML = securityOnlineStatus(s);
+      if (this.els.setPassphraseBtn) this.els.setPassphraseBtn.disabled = false;
+      if (this.els.rotateKeyBtn) this.els.rotateKeyBtn.disabled = false;
+      if (this.els.eraseBtn) this.els.eraseBtn.disabled = false;
+    } catch (err) {
+      statusEl.innerHTML = '<p class="kv">无法读取安全状态：' + escapeHtml(err.message) + "</p>";
+    }
+  },
+
+  openUnlockModal: function () {
+    if (this.els.unlockModal) this.els.unlockModal.classList.add("open");
+    if (this.els.unlockPassphrase) this.els.unlockPassphrase.value = "";
+  },
+  closeUnlockModal: function () {
+    if (this.els.unlockModal) this.els.unlockModal.classList.remove("open");
+  },
+  doUnlock: async function () {
+    const pw = this.els.unlockPassphrase ? this.els.unlockPassphrase.value : "";
+    if (!securityController) return;
+    try {
+      await securityController.unlock(pw);
+      this.closeUnlockModal();
+      this.showMessage("已解锁数据密钥。");
+      this.refreshStatus();
+    } catch (err) {
+      this.showMessage("解锁失败：" + honestError(err));
+    }
+  },
+
+  openPassphraseModal: function () {
+    if (this.els.passphraseModal) this.els.passphraseModal.classList.add("open");
+    if (this.els.passphraseOld) this.els.passphraseOld.value = "";
+    if (this.els.passphraseNew) this.els.passphraseNew.value = "";
+    if (this.els.passphraseNewConfirm) this.els.passphraseNewConfirm.value = "";
+    if (this.els.passphraseMsg) this.els.passphraseMsg.textContent = "";
+  },
+  closePassphraseModal: function () {
+    if (this.els.passphraseModal) this.els.passphraseModal.classList.remove("open");
+  },
+  setPassphrase: async function () {
+    const old = this.els.passphraseOld ? this.els.passphraseOld.value : "";
+    const pw = this.els.passphraseNew ? this.els.passphraseNew.value : "";
+    const cf = this.els.passphraseNewConfirm ? this.els.passphraseNewConfirm.value : "";
+    if (!pw) {
+      if (this.els.passphraseMsg) this.els.passphraseMsg.textContent = "请填写新口令。";
+      return;
+    }
+    if (pw !== cf) {
+      if (this.els.passphraseMsg) this.els.passphraseMsg.textContent = "两次输入的口令不一致。";
+      return;
+    }
+    if (!securityController) return;
+    try {
+      await securityController.setPassphrase(pw, old || null);
+      this.closePassphraseModal();
+      this.showMessage("数据口令已设置 / 更新。");
+      this.refreshStatus();
+    } catch (err) {
+      if (this.els.passphraseMsg) this.els.passphraseMsg.textContent = "失败：" + honestError(err);
+    }
+  },
+
+  rotateKey: async function () {
+    if (!securityController) return;
+    try {
+      const r = await securityController.rotateKey();
+      this.showMessage("密钥已轮换，已重新加密 " + (r.files_reencrypted || 0) + " 个文件。");
+      this.refreshStatus();
+    } catch (err) {
+      this.showMessage("轮换失败：" + honestError(err));
+    }
+  },
+
+  openEraseModal: function () {
+    if (this.els.eraseModal) this.els.eraseModal.classList.add("open");
+    if (this.els.eraseConfirmInput) this.els.eraseConfirmInput.value = "";
+    if (this.els.eraseConfirmBtn) this.els.eraseConfirmBtn.disabled = true;
+    if (this.els.eraseMsg) this.els.eraseMsg.textContent = "";
+  },
+  closeEraseModal: function () {
+    if (this.els.eraseModal) this.els.eraseModal.classList.remove("open");
+  },
+  cryptoErase: async function () {
+    try {
+      if (state.backendOnline && securityController) {
+        await securityController.erase();
+      } else if (localStore) {
+        // Offline 等效：销毁设备密钥 + 删除本地数据 blob（不可恢复）。
+        await localStore.eraseLocal();
+      } else {
+        this.showMessage("无可擦除的本地数据。");
+        this.closeEraseModal();
+        return;
+      }
+      this.closeEraseModal();
+      this.showMessage("已加密擦除（不可恢复）。即将重置应用…");
+      window.setTimeout(function () { window.location.reload(); }, 700);
+    } catch (err) {
+      if (this.els.eraseMsg) this.els.eraseMsg.textContent = "擦除失败：" + honestError(err);
+    }
+  },
+
+  showMessage: function (text) {
+    const el = this.els.message;
+    if (el) el.textContent = text;
+  },
+};
+
+// Wire the security modals + populate securityUi.els. Called once from bootStage6
+// after settingsView exists (so the settings security section can find its DOM).
+function bootSecurity() {
+  if (typeof SecurityController === "undefined") return;
+  const q = (sel) => document.querySelector(sel);
+  securityUi.els = {
+    status: q("#settingsSecurityStatus"),
+    message: q("#settingsSecurityMessage"),
+    setPassphraseBtn: q("#settingsSetPassphraseBtn"),
+    rotateKeyBtn: q("#settingsRotateKeyBtn"),
+    eraseBtn: q("#settingsEraseBtn"),
+    unlockModal: q("#unlockModal"),
+    unlockPassphrase: q("#unlockPassphrase"),
+    unlockCancelBtn: q("#unlockCancelBtn"),
+    unlockConfirmBtn: q("#unlockConfirmBtn"),
+    passphraseModal: q("#passphraseModal"),
+    passphraseOld: q("#passphraseOld"),
+    passphraseNew: q("#passphraseNew"),
+    passphraseNewConfirm: q("#passphraseNewConfirm"),
+    passphraseMsg: q("#passphraseMsg"),
+    passphraseCancelBtn: q("#passphraseCancelBtn"),
+    passphraseConfirmBtn: q("#passphraseConfirmBtn"),
+    eraseModal: q("#eraseModal"),
+    eraseConfirmInput: q("#eraseConfirmInput"),
+    eraseConfirmBtn: q("#eraseConfirmBtn"),
+    eraseCancelBtn: q("#eraseCancelBtn"),
+    eraseMsg: q("#eraseMsg"),
+  };
+  const e = securityUi.els;
+  if (e.unlockCancelBtn) e.unlockCancelBtn.addEventListener("click", () => securityUi.closeUnlockModal());
+  if (e.unlockConfirmBtn) e.unlockConfirmBtn.addEventListener("click", () => securityUi.doUnlock());
+  if (e.passphraseCancelBtn) e.passphraseCancelBtn.addEventListener("click", () => securityUi.closePassphraseModal());
+  if (e.passphraseConfirmBtn) e.passphraseConfirmBtn.addEventListener("click", () => securityUi.setPassphrase());
+  if (e.eraseCancelBtn) e.eraseCancelBtn.addEventListener("click", () => securityUi.closeEraseModal());
+  if (e.eraseConfirmBtn) e.eraseConfirmBtn.addEventListener("click", () => securityUi.cryptoErase());
+  if (e.eraseConfirmInput) {
+    e.eraseConfirmInput.addEventListener("input", () => {
+      if (e.eraseConfirmBtn) e.eraseConfirmBtn.disabled = e.eraseConfirmInput.value.trim() !== "擦除";
+    });
+  }
 }
 
 /**
@@ -852,13 +1069,16 @@ function bootStage6() {
   consentController = new ConsentController({ apiFetch: apiFetch, state: state });
   dataControls = new DataControls({ apiFetch: apiFetch, getState: () => state, localStore: localStore });
   devicePairingView = new DevicePairingView({ apiFetch: apiFetch, getState: () => state });
-  wizard = new SetupWizard({ consentController: consentController, localStore: localStore, getState: () => state });
+  wizard = new SetupWizard({ consentController: consentController, securityController: securityController, localStore: localStore, getState: () => state });
+  securityController = new SecurityController({ apiFetch: apiFetch, getState: () => state });
   settingsView = new SettingsView({
     getState: () => state,
     consentController: consentController,
     dataControls: dataControls,
     devicePairingView: devicePairingView,
     setFullMemoryEnabled: setFullMemoryEnabled,
+    securityController: securityController,
+    securityUi: securityUi,
   });
 
   // Expose the controller so setFullMemoryEnabled() can reach it.
@@ -898,6 +1118,9 @@ function bootStage6() {
 
   // Device pairing base els (buttons are (re)built inside the settings panel).
   devicePairingView.init({});
+  // Stage7 (P0-2 / P0-4): wire security modals + status; expose controller.
+  state.securityController = securityController;
+  bootSecurity();
 }
 
 logEvent("prototype.ready", "软件测试台已加载");

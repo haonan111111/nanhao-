@@ -1,56 +1,128 @@
 classDiagram
-    class AvatarStateVocab {
-        <<module: services.avatar_state>>
-        +AVATAR_STATES: set~str~
-        +AVATAR_RENDER_MODE: str
-        +build_avatar_state(state, emotion, action, reason) dict
-        +map_error_to_avatar(error, kind) dict
+    class CryptoStore {
+        <<backend: backend/crypto_store.py (new)>>
+        +ENVELOPE_VERSION: str
+        +encrypt(plaintext: dict, key: bytes, salt: bytes, kdf: str) str
+        +decrypt(envelope: str, key: bytes) dict
+        +encrypt_bytes(raw: bytes, key: bytes, salt: bytes, kdf: str) str
+        +decrypt_bytes(envelope: str, key: bytes) bytes
+        -_derive_keys(mk: bytes) tuple~bytes,bytes~
+        -_keystream(enc_key: bytes, nonce: bytes, length: int) bytes
     }
-    class AvatarBlock {
-        +state: str
-        +emotion: str
-        +action: str
-        +reason: str|null
+    class KeyManager {
+        <<backend: backend/key_manager.py (new)>>
+        -_cached_mk: bytes|None
+        +get_default() KeyManager
+        +ensure() void
+        +get_key() bytes
+        +load(passphrase: str|None) bytes
+        +unlock(passphrase: str) void
+        +set_passphrase(passphrase: str, old: str|None) void
+        +rotate() void
+        +erase() void
     }
-    class DialogueOrchestration {
-        +handle_session_message(state, text, nickname, persona, full_memory, device_id, device_capabilities) dict
-        -_derive_avatar_state(phase, text) str
+    class DecryptionError {
+        <<backend: services/exceptions.py (new)>>
+        +reason: str
     }
-    class ServerEndpoints {
-        +POST /session/message
-        +POST /asr/transcribe
-        +GET /diagnostics
+    class KeyLockedError {
+        <<backend: services/exceptions.py (new)>>
     }
-    class AvatarStateMachine {
-        <<frontend: frontend/avatar.js>>
-        -current: AvatarBlock
-        -idleMs: int
-        -sleepMs: int
-        +applyServerAvatar(block) void
-        +beginListening() void
-        +beginThinking() void
-        +applyError(error, kind, message) void
-        +toIdle() void
-        +toSleep() void
-        -render() void
+    class ServerState {
+        <<backend: backend/server.py (modified)>>
+        +load_state() dict
+        +save_state(state: dict) void
+        +do_GET() void
+        +do_POST() void
+        +do_DELETE() void
     }
-    class AssetManifest {
-        <<frontend: frontend/asset-manifest.js>>
-        +entries: list~dict~
-        +resolveForState(state) dict
+    class ConsentLedger {
+        <<backend: services/consent_ledger.py (modified)>>
+        +load(path) ConsentLedger
+        +_persist() void
     }
-    class MockDeviceAdapter {
-        <<frontend: app.js>>
-        +connect() void
-        +wake(reason) void
-        +sleep() void
+    class DeviceTrustLedger {
+        <<backend: services/device_pairing.py (modified)>>
+        +load(path) DeviceTrustLedger
+        +_persist() void
+    }
+    class MemoryExporter {
+        <<backend: services/memory_export.py (modified)>>
+        +export(state, anonymize, passphrase) dict
+        +purge_expired(state, retention_ms) int
+    }
+    class FrontendCrypto {
+        <<frontend: frontend/crypto.js (new)>>
+        +aesGcmEncrypt(plain, key) str
+        +aesGcmDecrypt(env, key) bytes
+        +deriveKek(passphrase, salt) Promise~CryptoKey~
+        +hmac(data, key) Promise~str~
+        +wrapExport(payload, passphrase) Promise~str~
+    }
+    class LocalStateStore {
+        <<frontend: frontend/local-state.js (modified)>>
+        +read() dict
+        +write(data) void
+        +clearAll() void
+    }
+    class DataControls {
+        <<frontend: frontend/data-controls.js (modified)>>
+        +exportData(anon) void
+        +requestDelete() void
+        +confirmErase(confirmText) void
+    }
+    class SecurityController {
+        <<frontend: frontend/security.js (new)>>
+        +status() Promise~dict~
+        +unlock(pw) Promise~void~
+        +setPassphrase(pw, old) Promise~void~
+        +rotateKey() Promise~void~
+        +erase() Promise~void~
+    }
+    class SetupWizard {
+        <<frontend: frontend/setup-wizard.js (modified)>>
+        +renderStep() void
+        +submit() void
+    }
+    class SettingsView {
+        <<frontend: frontend/settings.js (modified)>>
+        +_sectionSecurity() str
+    }
+    class AppController {
+        <<frontend: app.js (modified)>>
+        +bootSecurity() void
+        +routeSecurity(action) void
+    }
+    class BackendAPI {
+        <<reused + new /security/* endpoints>>
+        GET /security/status
+        POST /security/unlock
+        POST /security/passphrase
+        POST /security/rotate-key
+        POST /security/erase
+        POST /security/verify-export
+        GET /memory/export
+        DELETE /memory/full-history
     }
 
-    AvatarStateVocab ..> AvatarBlock : builds
-    DialogueOrchestration ..> AvatarStateVocab : build_avatar_state
-    DialogueOrchestration ..> AvatarBlock : embeds in response.avatar
-    ServerEndpoints ..> AvatarStateVocab : AVATAR_RENDER_MODE (diagnostics)
-    AvatarStateMachine ..> AvatarBlock : consumes / derives
-    AvatarStateMachine ..> AssetManifest : resolveForState
-    MockDeviceAdapter ..> AvatarStateMachine : delegates avatar rendering
-    AvatarStateVocab ..> AvatarStateMachine : shared state vocabulary
+    CryptoStore ..> DecryptionError : raises on HMAC fail
+    KeyManager ..> DecryptionError : raises (wrong passphrase)
+    KeyManager ..> KeyLockedError : raises (not unlocked)
+    KeyLockedError --|> DecryptionError
+    ServerState ..> CryptoStore : uses
+    ServerState ..> KeyManager : get_key
+    ConsentLedger ..> CryptoStore : uses
+    DeviceTrustLedger ..> CryptoStore : uses
+    MemoryExporter ..> CryptoStore : integrity / encrypt
+    ServerState ..> ConsentLedger : get_default
+    ServerState ..> DeviceTrustLedger : get_default
+    LocalStateStore ..> FrontendCrypto : uses
+    DataControls ..> LocalStateStore : offline branch
+    DataControls ..> FrontendCrypto : export hmac
+    SecurityController ..> FrontendCrypto : derive / encrypt
+    SecurityController ..> BackendAPI : /security/*
+    SetupWizard ..> SecurityController : setPassphrase
+    SettingsView ..> SecurityController : status / erase / rotate
+    SettingsView ..> DataControls : export / delete
+    AppController ..> SecurityController : boot / route
+    AppController ..> BackendAPI : /security/*

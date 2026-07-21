@@ -30,7 +30,7 @@
 | 记忆控制 | 后端已暴露 `GET/POST /memory/full-history`（enabled 开关）、`GET /memory/summary`、`GET /memory/export`（JSON，支持 `anonymize`）；`MemoryExporter` 默认 `fullHistory=OFF`，保留窗口 30 天（`AI_COMPANION_FULL_HISTORY_RETENTION_MS`）。前端已有 `fullMemoryToggle`（完整历史）与摘要列表。 | 开关散落在测试台面板，缺乏「我在控制什么数据」的诚实说明与保留期提示；未与用户同意（consent）联动。 |
 | 删除 / 导出 | 后端 `GET /memory/export` 已可导出结构化 JSON；CORS 已允许 `DELETE`；`memory_export.purge_expired` 已实现保留期清理。 | **前端无用户入口**：导出下载、删除确认弹窗、删除范围说明均缺失。 |
 | 诚实披露（Provider） | `provider_status.build_provider_status()` 是 `is_mock` 单一事实来源；`/ai/status`、`/diagnostics` 已含 per-provider `is_mock / not_ready / can_claim_real_ai`、`mock_disclosure_required`。前端已有 `providerStatusBadge` 与列表、`Local` 离线徽标、`离线演示模式（Local）` 开关（不静默）。 | 披露信息散落在测试台多个面板，未收敛到「设置 / 关于」这样的可信用户视图；普通用户难一眼判断「这是 mock 还是真 AI」。 |
-| 权限 / 同意 | 后端 `consent_ledger.py`（schema `consents.v1`，append-only、防篡改）已定义作用域 `adult_opt_in` / `full_history` / `policy_agreement`，并绑定 `policy_version`（v1.0.0，生效 2026-07-20）；政策升级自动失效旧同意、强制重新授权。 | **前端无首次运行授权流程**：同意仅后端结构，用户从未被要求确认；年龄 / 政策门禁未在前端落地。 |
+| 权限 / 同意 | 后端 `consent_ledger.py`（schema `consents.v1`，append-only、防篡改）已定义作用域 `adult_opt_in` / `full_history` / `policy_agreement`，并绑定 `policy_version`（1.0.0，生效 2026-07-20）；政策升级自动失效旧同意、强制重新授权。 | **前端无首次运行授权流程**：同意仅后端结构，用户从未被要求确认；年龄 / 政策门禁未在前端落地。 |
 | 设备配对 | 后端 `device_pairing.py` 已暴露 `POST /device/pair`、`/device/pair/confirm`、`POST /device/unpair`、`POST /device/trust`；`device_adapter_status.py` 已暴露 `mock/http/bluetooth/serial` 适配器与 `is_mock`。当前默认 `mock` 运行器（无真实硬件）。 | 前端仅有一个「硬件抽象层」说明面板，**无配对入口、无诚实状态呈现**；若直接做配对按钮易误导用户以为已连真实硬件（违反 Decision Rule）。 |
 | 设置聚合 | 当前 `index.html` 把所有能力平铺为一堆测试台面板（Device Simulator / Memory / Tools / Hardware Adapter / Safety Policy / Provider Readiness / Diagnostics / Logs）。 | 缺少面向「用户」而非「测试者」的整合设置页与信息架构。 |
 
@@ -56,7 +56,7 @@
 
 ## 3. 用户故事（User Stories）
 
-- **作为新用户**，我希望首次打开时有一个简短的设置向导（了解边界 → 同意政策 v1.0.0 → 确认我已成年），以便我在知情后再进入主界面，而不是被直接丢进一个不知边界的产品。
+- **作为新用户**，我希望首次打开时有一个简短的设置向导（了解边界 → 同意政策 1.0.0 → 确认我已成年），以便我在知情后再进入主界面，而不是被直接丢进一个不知边界的产品。
 - **作为用户**，我希望能清楚看到产品收集 / 不收集什么（隐私、记忆、年龄与临床边界），以便我做出知情的授权决定，而不是默认被采集。
 - **作为用户**，我希望能一键开启 / 关闭「完整历史记忆」，并看到「只保留摘要与用户确认信息」的诚实说明和 30 天保留期提示，以便我真正控制自己的数据。
 - **作为用户**，我希望能导出我的数据（JSON）并彻底删除，以便我在离开产品时拿回或清除我的信息，而不是被锁死。
@@ -76,7 +76,7 @@
 
 | 编号 | 需求 | 优先级 | 验收标准 | 关联用户故事 |
 | --- | --- | --- | --- | --- |
-| P0‑1 | **首次运行设置向导**：首次启动强制走向导（边界说明 → 同意 `policy_version` v1.0.0 → 年龄确认），完成后才进入主界面；政策版本升级时强制重新授权。 | P0 | 1) 首次访问检测无 `policy_agreement` 记录即拦截主界面，仅显示向导；2) 向导三步可完成，步骤含政策版本号与生效日期；3) 提交后向 `consent_ledger` 写入 `policy_agreement` + `adult_opt_in`；4) `GET /policy` 返回版本升级时，下次启动判定旧同意失效、强制重走向导（复用账本绑定版本机制）；5) 不降级、不默认勾选。 | US1, US2 |
+| P0‑1 | **首次运行设置向导**：首次启动强制走向导（边界说明 → 同意 `policy_version` 1.0.0 → 年龄确认），完成后才进入主界面；政策版本升级时强制重新授权。 | P0 | 1) 首次访问检测无 `policy_agreement` 记录即拦截主界面，仅显示向导；2) 向导三步可完成，步骤含政策版本号与生效日期；3) 提交后向 `consent_ledger` 写入 `policy_agreement` + `adult_opt_in`；4) `GET /policy` 返回版本升级时，下次启动判定旧同意失效、强制重走向导（复用账本绑定版本机制）；5) 不降级、不默认勾选。 | US1, US2 |
 | P0‑2 | **记忆开关（用户可控制）**：在用户视图提供「完整历史」开关，接线既有 `POST /memory/full-history {enabled}`，默认 OFF，并诚实说明保留内容。 | P0 | 1) 开关初始态来自 `GET /memory/full-history`（默认 OFF）；2) 切换即调后端并回显；3) 文案明示「仅保留摘要与你确认保存的信息；开启后保留 ≤30 天」；4) 开启动作同时向 `consent_ledger` 写入 / 更新 `full_history` 同意；撤回见 P1‑3。 | US3, US7 |
 | P0‑3 | **删除 / 导出控制**：提供数据导出（JSON 下载）与彻底删除入口，删除须二次确认。 | P0 | 1) 导出按钮调用 `GET /memory/export`（默认原始 JSON，可选 `anonymize=true`）并触发浏览器下载；2) 删除按钮弹出确认弹窗（见 §6.4），要求用户输入确认词后才发 `DELETE`；3) 删除后摘要清空、完整历史 purge，并提示「删除不可恢复」；4) 删除不悄悄保留影子副本。 | US4 |
 | P0‑4 | **诚实披露 Provider 状态（横切）**：设置页如实展示每个 provider 的 `is_mock / not_ready / can_claim_real_ai` 与 `mock_disclosure_required`，Local 离线态始终可见。 | P0 | 1) 设置页读取 `/ai/status`（= `build_provider_status()` 输出），逐 provider 显示 mock / limited / real-ready；2) `not_ready` 显式标注「缺少配置，未伪装成功」；3) 顶部 `Local` 徽标始终反映后端可达性，离线即显示 `Local only / Local 演示`；4) 任何「real AI」声明仅在 `can_claim_real_ai=true` 时出现，否则绝不出现。 | US5, US8 |
@@ -110,7 +110,7 @@
 
 ### 5.1 后端职责（最小改动 / 复核现状）
 
-- **优先复用既有端点**，不新建：记忆 `GET/POST /memory/full-history`、`GET /memory/summary`、`GET /memory/export`；同意账本（内部 `consent_ledger`）；政策 `GET /policy`（v1.0.0）；状态 `GET /ai/status`、`GET /diagnostics`；设备 `GET /device/adapter/status`、`POST /device/pair*`。
+- **优先复用既有端点**，不新建：记忆 `GET/POST /memory/full-history`、`GET /memory/summary`、`GET /memory/export`；同意账本（内部 `consent_ledger`）；政策 `GET /policy`（1.0.0）；状态 `GET /ai/status`、`GET /diagnostics`；设备 `GET /device/adapter/status`、`POST /device/pair*`。
 - **仅当待确认问题拍板后才补后端**，例如：若删除范围需含「设备配对记录」，可能需新增 `DELETE /device/unpair-all` 或扩展既有删除端点（见 §7 Q1）。
 - **诚实披露零改动**：`is_mock` 仍只来自 `provider_status` 与 `device_adapter_status`；前端只渲染、不新造。
 
@@ -138,8 +138,8 @@
 │  • 数据默认最小化，完整历史需你主动开启       │
 │  [ 下一步 ]                                  │
 ├─────────────────────────────────────────────┤
-│  ── 步骤 2 / 3：同意政策（v1.0.0 · 2026…）──│
-│  ☑ 我已阅读并同意《产品政策 v1.0.0》         │  ← 不默认勾选
+│  ── 步骤 2 / 3：同意政策（1.0.0 · 2026…）──│
+│  ☑ 我已阅读并同意《产品政策 1.0.0》         │  ← 不默认勾选
 │  ☑ 我确认我已成年（adult_opt_in）            │
 │  [ 上一步 ] [ 开始使用 ]                     │
 ├─────────────────────────────────────────────┤
@@ -156,7 +156,7 @@
 │ [Local · 已连接 API]   [关闭设置]      │  ← Local 徽标始终反映离线态
 │                                       │
 │ ▸ 账户与同意                          │
-│   政策版本 v1.0.0 · 生效 2026-07-20   │
+│   政策版本 1.0.0 · 生效 2026-07-20   │
 │   成年确认：已授权 ✓   撤回            │
 │                                       │
 │ ▸ 记忆控制  (P0-2)                    │

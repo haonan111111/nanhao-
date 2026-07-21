@@ -47,7 +47,7 @@
    - 新增前端模块均为**纯原生 JS 类/状态机**，挂在 `window` 供 `app.js` 编排，加载顺序在 `avatar.js` 之后、`app.js` 之前（见 §2）。
 
 2. **强制门禁 = `SetupWizard` 状态机（前端）**
-   - 三步状态机：① 边界说明 → ② 同意政策 v1.0.0 + 年龄确认（不默认勾选）→ ③ 完成。
+   - 三步状态机：① 边界说明 → ② 同意政策 1.0.0 + 年龄确认（不默认勾选）→ ③ 完成。
    - 门禁判定只读后端：调用 `GET /consents`（取 `scopes.policy_agreement.active` + `policy_version`）与 `GET /policy`（取当前 `policy_version`）；当 `policy_agreement.active && 版本匹配` 才放行主界面，否则 `SetupWizard.show()` 拦截。
    - 提交：调用 `ConsentController.grant(...)` 写 `policy_agreement` + `adult_opt_in`（**端点缺口见 §8 #1**）。
 

@@ -25,12 +25,20 @@
   function SetupWizard(options) {
     options = options || {};
     this.consentController = options.consentController || null;
+    this.securityController = options.securityController || null;
     this.localStore = options.localStore || null;
     this.getState = options.getState || null;
     this.currentStep = 1;
-    this.totalSteps = 3;
+    this.totalSteps = 4;
     this.policyVersion = FALLBACK_POLICY_VERSION;
     this.effectiveDate = FALLBACK_EFFECTIVE_DATE;
+    // Stage7 (P0-2 / P0-3): data-protection choice from the new
+    // "保护你的数据" step. "device" = device-bound only (recommended,
+    // zero burden); "device+passphrase" = stronger, but forgotten
+    // passphrase means a reset (crypto-erasure) to recover.
+    this.dataMode = "device";
+    this.dataPassphrase = "";
+    this.dataPassphraseConfirm = "";
     this.els = {};
   }
 
@@ -111,15 +119,23 @@
         '<label class="wizard-check"><input id="wizardAdult" type="checkbox" aria-label="确认已成年"> 我确认我已成年（adult_opt_in）</label>' +
         '<p class="wizard-hint">两项均需勾选才能完成设置；我们不会默认替你勾选。</p>' +
         "</div>";
+    } else if (this.currentStep === 3) {
+      html = this._renderDataStep();
     } else {
       html =
         '<div class="wizard-step-body">' +
         "<p>✓ 你的同意已记录（policy_agreement / adult_opt_in）。</p>" +
-        "<p>完成后即可进入主界面。你可随时在「设置」中查看或撤回同意。</p>" +
+        "<p>✓ 你的数据保护方式已选择（设备绑定" +
+        (this.dataMode === "device+passphrase" ? " + 口令保护" : "") +
+        "）。</p>" +
+        "<p>完成后即可进入主界面。你可随时在「设置」中查看、导出或删除数据。</p>" +
         "</div>";
     }
     stepEl.innerHTML = html;
     stepEl.setAttribute("aria-label", "设置向导 第 " + this.currentStep + " / " + this.totalSteps + " 步");
+
+    // Wire the data-protection step (step 3) radio + passphrase fields.
+    if (this.currentStep === 3) this._wireDataStep();
 
     // Toggle nav buttons per step.
     if (this.els.back) this.els.back.style.display = this.currentStep > 1 ? "" : "none";
@@ -129,6 +145,60 @@
     // Focus the first interactive control for keyboard users (T8).
     var firstInput = stepEl.querySelector("input, button");
     if (firstInput) firstInput.focus();
+  };
+
+  // Step 3 (P0-2 / P0-3): choose how the local data is protected.
+  SetupWizard.prototype._renderDataStep = function () {
+    var deviceChecked = this.dataMode === "device" ? " checked" : "";
+    var pwChecked = this.dataMode === "device+passphrase" ? " checked" : "";
+    var showPw = this.dataMode === "device+passphrase" ? "" : "none";
+    return (
+      '<div class="wizard-step-body">' +
+      "<p>我们将在<strong>本机</strong>加密你存储在设备上的对话与记忆；密钥由本机生成，<strong>不会发送给任何服务器</strong>。</p>" +
+      '<label class="wizard-check"><input id="wizardDataDevice" type="radio" name="wizardData" value="device"' +
+      deviceChecked +
+      ' aria-label="仅设备绑定"> 仅设备绑定（推荐，零负担）</label>' +
+      '<label class="wizard-check"><input id="wizardDataPw" type="radio" name="wizardData" value="device+passphrase"' +
+      pwChecked +
+      ' aria-label="设备绑定加口令"> 设备绑定 + 口令保护（更强，但忘记需重置）</label>' +
+      '<div id="wizardPwWrap" style="display:' + showPw + '">' +
+      '<label class="wizard-field">口令（可选）：<input id="wizardPw" type="password" autocomplete="new-password" aria-label="数据保护口令"></label>' +
+      '<label class="wizard-field">确认口令：<input id="wizardPwConfirm" type="password" autocomplete="new-password" aria-label="确认数据保护口令"></label>' +
+      '<p class="wizard-hint">⚠ 忘记口令将无法恢复已加密数据（可重置清空）。口令本身不落盘。</p>' +
+      "</div>" +
+      "</div>"
+    );
+  };
+
+  // Bind the step-3 controls. Captures the choice + passphrase into the
+  // instance so `submit` (on step 4) can apply it even though the
+  // step-3 inputs are no longer in the DOM.
+  SetupWizard.prototype._wireDataStep = function () {
+    var self = this;
+    var dev = this.els.step.querySelector("#wizardDataDevice");
+    var pw = this.els.step.querySelector("#wizardDataPw");
+    var wrap = this.els.step.querySelector("#wizardPwWrap");
+    var pwin = this.els.step.querySelector("#wizardPw");
+    var pwcf = this.els.step.querySelector("#wizardPwConfirm");
+    function syncMode() {
+      self.dataMode = pw && pw.checked ? "device+passphrase" : "device";
+      if (wrap) wrap.style.display = self.dataMode === "device+passphrase" ? "" : "none";
+    }
+    if (dev) dev.addEventListener("change", syncMode);
+    if (pw) pw.addEventListener("change", syncMode);
+    if (pwin) pwin.addEventListener("input", function () { self.dataPassphrase = pwin.value; });
+    if (pwcf) pwcf.addEventListener("input", function () { self.dataPassphraseConfirm = pwcf.value; });
+  };
+
+  SetupWizard.prototype._showHint = function (msg) {
+    if (!this.els.step) return;
+    var hint = this.els.step.querySelector(".wizard-hint");
+    if (!hint) {
+      hint = document.createElement("p");
+      hint.className = "wizard-hint";
+      this.els.step.appendChild(hint);
+    }
+    hint.textContent = msg;
   };
 
   /**
@@ -171,14 +241,15 @@
       } else {
         var store = this._store();
         if (store) {
-          store.set("consents", {
+          // LocalStateStore is async (Stage7 AES-GCM); await both writes.
+          await store.set("consents", {
             policy_version: this.policyVersion,
             scopes: {
               policy_agreement: { active: true, policy_version: this.policyVersion },
               adult_opt_in: { active: true, policy_version: this.policyVersion },
             },
           });
-          store.set("policyVersion", this.policyVersion);
+          await store.set("policyVersion", this.policyVersion);
         }
       }
     } catch (_err) {
@@ -186,6 +257,44 @@
         var h = this.els.step.querySelector(".wizard-hint");
         if (h) h.textContent = "提交失败：无法记录同意，请确认后端可达后重试。";
       }
+      return false;
+    }
+
+    // Stage7 (P0-2 / P0-3): apply the data-protection choice captured on
+    // the step-3 "保护你的数据" screen. Honest, no silent degradation --
+    // a wrong/missing passphrase fails loudly instead of silently dropping
+    // to a weaker mode.
+    try {
+      var st2 = this._state();
+      var online2 = st2 ? st2.backendOnline : false;
+      if (this.dataMode === "device+passphrase") {
+        var pw = this.dataPassphrase || "";
+        var pwConf = this.dataPassphraseConfirm || "";
+        if (!pw) {
+          this._showHint("请填写数据保护口令，或改选「仅设备绑定」。");
+          return false;
+        }
+        if (pw !== pwConf) {
+          this._showHint("两次输入的口令不一致，请重新填写。");
+          return false;
+        }
+        if (online2 && this.securityController) {
+          // Online: wrap the device-bound MK with the passphrase so it
+          // cannot be used without it (consistent with KeyManager policy).
+          await this.securityController.setPassphrase(pw);
+        } else if (this.localStore) {
+          // Offline: inject the passphrase into the local store so the
+          // AES-GCM key is derived from it (same policy as online).
+          this.localStore.getPassphrase = function () { return pw; };
+        }
+      } else {
+        // "device" (default, zero burden): device-bound key only.
+        // Online: MK is already device-bound by KeyManager.ensure().
+        // Offline: clear any stale passphrase KEK so the device key is used.
+        if (this.localStore) this.localStore.getPassphrase = null;
+      }
+    } catch (_err) {
+      this._showHint("数据保护设置失败，请稍后重试或在设置中更改。");
       return false;
     }
 

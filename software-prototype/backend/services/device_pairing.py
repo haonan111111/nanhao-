@@ -27,7 +27,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from services.exceptions import PairingError
+from services.crypto_store import CryptoStore
+from services.exceptions import DecryptionError, PairingError
+from services.key_manager import KeyManager
 
 
 SCHEMA_VERSION = "device_trust.v1"
@@ -37,6 +39,21 @@ DEFAULT_PAIR_TOKEN_TTL_MS = 300000
 # always matches server.DATA_DIR (software-prototype/runtime-data).
 TRUST_DIR = Path(__file__).resolve().parents[2] / "runtime-data"
 DEFAULT_TRUST_FILE = TRUST_DIR / "device_trust.json"
+
+
+def _master_key() -> bytes:
+    """Return the device master key, ensuring one exists (device mode).
+
+    The HTTP server calls ``KeyManager.get_default().ensure()`` at startup,
+    which creates/loads the device-bound key and leaves it unloced for
+    device mode. The ledger/pairing modules are also exercised directly by
+    unit tests that do NOT boot the server, so we ensure the key here
+    too. In passphrase mode the key stays loced and ``get_key()``
+    raises ``KeyLocedError`` honestly (the caller maps it to HTTP 423).
+    """
+    km = KeyManager.get_default()
+    km.ensure()
+    return km.get_key()
 
 
 def hash_token(token: str) -> str:
@@ -105,17 +122,31 @@ class DeviceTrustLedger:
 
     @classmethod
     def load(cls, path: Path) -> "DeviceTrustLedger":
-        """Load a ledger from ``path``; return an empty ledger if absent/corrupt."""
+        """Load a ledger from ``path``; return an empty ledger if absent/corrupt.
+
+        At-rest envelope (Stage7, P1-3): an encrypted envelope is
+        decrypted with the master key; a HMAC mismatch raises
+        ``DecryptionError`` (NEVER silently returning an empty ledger).
+        Legacy plaintext JSON (pre-Stage7) is accepted as-is.
+        """
         path = Path(path)
         if not path.exists():
             return cls(path, [])
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+            raw = path.read_text(encoding="utf-8")
+        except OSError:
             return cls(path, [])
+        if CryptoStore.is_envelope(raw):
+            mk = _master_key()
+            data = CryptoStore.decrypt(raw, mk)
+        else:
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                return cls(path, [])
         records = [
             DeviceTrustRecord.from_dict(item)
-            for item in raw.get("records", [])
+            for item in data.get("records", [])
             if isinstance(item, dict)
         ]
         return cls(path, records)
@@ -253,15 +284,21 @@ class DeviceTrustLedger:
         return latest
 
     def _persist(self) -> None:
+        """Persist the ledger as an encrypted at-rest envelope (Stage7, P1-3).
+
+        One-time token / TTL logic is unchanged (Lead decision #8); only
+        the on-disk format is upgraded to a ciphertext envelope sharing the
+        state.json master key. ``get_key()`` raises ``KeyLockedError``
+        in passphrase mode (mapped to HTTP 423).
+        """
         self._path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "schema_version": SCHEMA_VERSION,
             "records": [record.to_dict() for record in self._records],
         }
-        self._path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        mk = _master_key()
+        envelope = CryptoStore.encrypt(payload, mk)
+        self._path.write_text(envelope, encoding="utf-8")
 
 
 def _parse_dt(value: Any) -> datetime | None:

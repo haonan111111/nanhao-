@@ -14,6 +14,33 @@ policy/risk boundary that must NOT be silently downgraded:
 from __future__ import annotations
 
 
+# --- Stage 7 (sellable) data-security errors (P0-1 / P0-4) -------- #
+class DecryptionError(ValueError):
+    """Raised when at-rest decryption or integrity verification fails.
+
+    Subclasses :class:`ValueError`. The HTTP server maps it to HTTP
+    500 (``data_unavailable``). It MUST never be swallowed into a
+    silent plaintext fallback -- a tampered or wrong-key ciphertext
+    is treated as unrecoverable, never as "success".
+    """
+
+    def __init__(self, reason: str | None = None) -> None:
+        self.reason = reason or "decryption_failed"
+        super().__init__(self.reason)
+
+
+class KeyLockedError(DecryptionError):
+    """Raised when the master key is required but unavailable (passphrase).
+
+    Mapped specifically to HTTP 423 (``key_locked``) so the client
+    can prompt for the passphrase. Never auto-recovered.
+    """
+
+    def __init__(self, reason: str | None = None) -> None:
+        self.reason = reason or "locked"
+        super().__init__(self.reason)
+
+
 class ClinicalBoundaryViolation(ValueError):
     """Raised when a generated reply crosses the clinical/medical boundary.
 

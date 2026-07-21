@@ -1,63 +1,141 @@
-%% 4.1 打字输入：直达 /session/message（thinking -> speaking）
+sequenceDiagram
+    participant H as Handler(server.py)
+    participant KM as KeyManager
+    participant CS as CryptoStore
+    participant F as runtime-data/state.json
+
+    Note over H,F: 落盘 save_state
+    H->>KM: get_key()
+    KM-->>H: MK (32B, 进程内缓存)
+    H->>CS: encrypt(state_dict, MK)
+    CS->>CS: enc_key/mac_key = HMAC(MK)
+    CS->>CS: nonce=secrets.token_bytes(16)
+    CS->>CS: keystream=HMAC(enc_key, nonce‖i)
+    CS->>CS: ciphertext=plaintext⊕keystream
+    CS->>CS: hmac=HMAC(mac_key, AAD)
+    CS-->>H: "1|none||b64nonce|b64hmac|b64ct"
+    H->>F: write_text(envelope)  %% 密文，非 JSON 明文
+
+    Note over H,F: 读取 load_state
+    H->>F: read_text()
+    F-->>H: envelope string
+    H->>KM: get_key()
+    KM-->>H: MK
+    H->>CS: decrypt(envelope, MK)
+    CS->>CS: 先验 HMAC(AAD) == hmac ?
+    alt HMAC 不匹配（篡改/密钥错）
+        CS-->>H: raise DecryptionError
+        H-->>H: 捕获 → 500 {error:"data_unavailable"}
+    else 校验通过
+        CS->>CS: keystream 解密还原 plaintext
+        CS-->>H: state_dict
+    end
+
 sequenceDiagram
     participant U as User
-    participant UI as AvatarStateMachine(app.js)
-    participant S as server POST /session/message
-    participant D as Dialogue(handle_session_message)
-    U->>UI: 输入文字并提交（打字模式）
-    UI->>UI: beginThinking()  %% 打字不展示 listening
-    UI->>S: POST /session/message {text, nickname, persona, fullMemory}
-    S->>D: handle_session_message(...)
-    D->>D: 横切编排(限流→预算→安全→重试/熔断→provider→安全→指标→临床)
-    D->>D: _derive_avatar_state(phase, text) -> speaking|waking|homecoming
-    D-->>S: 200 {reply, avatar:{state,emotion,action}}
-    S-->>UI: 200 response
-    UI->>UI: applyServerAvatar(response.avatar)  %% 终态权威
-    UI->>UI: 播放 speaking 动画(时长≈display_text长度)
-    UI->>UI: toIdle() 无新输入(≤idleMs)
+    participant SC as SecurityController(security.js)
+    participant B as BackendAPI
+    participant KM as KeyManager
+    participant F as runtime-data/* (key+data+ledger)
 
-%% 4.2 语音输入：/asr/transcribe(listening) -> /session/message(thinking -> speaking)
+    U->>SC: erase()  %% 经「删除我的数据」强确认
+    SC->>B: POST /security/erase
+    B->>KM: erase()
+    KM->>F: 随机字节覆写 master.key (best-effort)
+    KM->>F: unlink master.key
+    KM->>F: 覆写+unlink state.json / consents.json / device_trust.json
+    KM-->>B: 完成（MK/盐已销毁）
+    B-->>SC: 200 {erased:true, unrecoverable:true}
+    SC-->>U: 显式「已不可恢复」；触发重走首次向导
+
+    Note over U,F: 旧密文因 MK 销毁 → 不可解密（加密擦除完成）
+    Note over U,F: 绝不保留影子副本 / 交换区副本
+
+sequenceDiagram
+    participant L as LocalStateStore(local-state.js)
+    participant C as FrontendCrypto(crypto.js)
+    participant S as localStorage(companion.local.v1)
+    participant IDB as IndexedDB(设备密钥)
+
+    Note over L,S: 写入
+    L->>C: aesGcmEncrypt(data, key)
+    alt 用户设了口令
+        L->>C: deriveKek(passphrase, salt)
+        C-->>L: KEK (CryptoKey)
+    else 无口令
+        L->>IDB: 读/生成设备随机密钥
+        IDB-->>L: deviceKey
+    end
+    L->>C: aesGcmEncrypt(data, key)
+    C-->>L: "iv|tag|ciphertext" (base64)
+    L->>S: setItem(companion.local.v1, envelope)
+
+    Note over L,S: 读取
+    L->>S: getItem()
+    S-->>L: envelope
+    L->>C: aesGcmDecrypt(envelope, key)
+    alt 解密失败（密钥错/损坏）
+        C-->>L: raise
+        L-->>L: 显式报错（§6.5），绝不回退明文
+    else 成功
+        C-->>L: data
+    end
+
 sequenceDiagram
     participant U as User
-    participant UI as AvatarStateMachine
-    participant A as server POST /asr/transcribe
-    participant S as server POST /session/message
-    participant D as Dialogue
-    U->>UI: 语音输入（语音模式）
-    UI->>UI: beginListening()  %% 仅语音模式显示
-    UI->>A: POST /asr/transcribe {audio_base64/text}
-    A-->>UI: 200 {transcript}
-    UI->>UI: beginThinking()
-    UI->>S: POST /session/message {text: transcript, ...}
-    S->>D: handle_session_message(...)
-    D-->>S: 200 {avatar:{state,emotion,action}}
-    S-->>UI: 200
-    UI->>UI: applyServerAvatar -> speaking
+    participant DC as DataControls / SecurityController
+    participant B as BackendAPI
+    participant ME as MemoryExporter
+    participant CS as CryptoStore
 
-%% 4.3 错误/拦截：非 2xx -> 前端 applyError（error/blocked，绝不本地 mock）
-sequenceDiagram
-    participant UI as AvatarStateMachine
-    participant S as server POST /session/message
-    participant D as Dialogue
-    UI->>S: POST /session/message
-    S->>D: handle_session_message
-    D-->>S: raise RateLimitExceededError / ClinicalBoundaryViolation / ...
-    S-->>UI: 429/400/422/403/503 {error, kind, message}
-    UI->>UI: applyError(error, kind, message)
-    Note over UI: map_error_to_avatar -> error/blocked + 中性文案
-    UI->>UI: 绝不调用 mockAiReply
-    UI-->>UI: chat 区显示系统提示(非 AI 假回复)，主区仅中性文案
-    Note over S: 技术细节仅 /diagnostics 全量披露
+    U->>DC: 导出(原始/匿名, [口令?])
+    DC->>B: GET /memory/export?anonymize=&passphrase=
+    B->>ME: export(state, anonymize, passphrase)
+    ME->>ME: 构建 memory.export.v1
+    ME->>CS: hmac(payload, MK) -> integrity  %% 默认开且不可关
+    alt 提供了 passphrase
+        ME->>CS: encrypt(payload, KEK=PBKDF2(passphrase))
+        ME-->>B: {encrypted:true, envelope:"...", integrity?}
+    else 无口令
+        ME-->>B: {schema_version, exported_at, ..., integrity:"..."}
+    end
+    B-->>DC: 下载（Blob）
+    Note over U,DC: 校验入口：POST /security/verify-export 或 scripts/verify_export.py
 
-%% 4.4 唤醒 / 回家：后端权威 avatar.state（前端不猜测相位）
 sequenceDiagram
-    participant UI as AvatarStateMachine
-    participant S as server POST /session/message
-    participant D as Dialogue
-    Note over D: phase = idle / sleeping
-    UI->>S: POST /session/message {"宝宝我回来啦"}
-    S->>D: handle_session_message
-    D->>D: HOME_RE 命中 -> _derive_avatar_state -> "homecoming"
-    D-->>S: 200 {avatar:{state:"homecoming", emotion, action}}
-    S-->>UI: 200
-    UI->>UI: applyServerAvatar -> homecoming 动画 + 回家文案
+    participant U as User
+    participant W as SetupWizard
+    participant SC as SecurityController
+    participant B as BackendAPI
+    participant KM as KeyManager
+
+    U->>W: 步骤「保护你的数据」
+    Note over U,W: 选 ① 仅设备绑定(推荐) ② 设备绑定+口令
+    U->>W: 提交
+    alt 选了口令
+        W->>SC: setPassphrase(passphrase)
+        SC->>B: POST /security/passphrase {passphrase}
+        B->>KM: set_passphrase(passphrase)  %% 包裹 MK，口令不落盘
+        KM-->>B: 200 {ok:true}
+    else 仅设备绑定
+        W->>SC: ensure()  %% KeyManager 已默认生成设备 MK
+    end
+    SC-->>W: 完成 → 进入主界面
+
+sequenceDiagram
+    participant H as Handler(server.py)
+    participant CS as CryptoStore
+    participant FE as Frontend(app.js/SettingsView)
+    participant D as 报错弹窗(§6.5)
+
+    H->>CS: decrypt(envelope, MK)
+    CS-->>H: raise DecryptionError / KeyLockedError
+    alt KeyLockedError（口令模式未解锁）
+        H-->>FE: 423 {error:"key_locked"}
+        FE->>D: 弹出口令解锁框
+    else DecryptionError（篡改/密钥缺失）
+        H-->>FE: 500 {error:"data_unavailable", reason:"decryption_failed"}
+        FE->>D: 显式「数据不可用」：密钥缺失/口令错误/文件被篡改
+    end
+    D-->>FE: [重新输入口令] / [重置(安全擦除并重设)]
+    Note over FE,D: 绝不回退明文、绝不假装成功
