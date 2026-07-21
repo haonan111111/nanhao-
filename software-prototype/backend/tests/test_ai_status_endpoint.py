@@ -165,7 +165,7 @@ class AIStatusEndpointTests(unittest.TestCase):
                 retry_after = exc.headers.get("Retry-After")
 
         self.assertEqual(429, status)
-        self.assertEqual("rate_limit_exceeded", body["error"])
+        self.assertEqual("rate_limited", body["error"])
         self.assertEqual("llm", body["kind"])
         self.assertIsNotNone(retry_after)
         self.assertGreaterEqual(int(retry_after), 1)

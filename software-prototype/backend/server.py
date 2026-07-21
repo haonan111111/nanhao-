@@ -299,7 +299,7 @@ def handle_asr_transcribe(
     if not allowed:
         record_ai_service_event(state, "rate_limited", "asr")
         return 429, {
-            "error": "rate_limit_exceeded",
+            "error": "rate_limited",
             "kind": "asr",
             "message": "ASR rate limit exceeded",
         }
@@ -1372,7 +1372,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 json_response(
                     self,
                     {
-                        "error": "rate_limit_exceeded",
+                        "error": "rate_limited",
                         "kind": exc.kind,
                         "remaining": exc.remaining,
                         "reset_at": exc.reset_at,
@@ -1466,7 +1466,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
                 json_response(
                     self,
                     {
-                        "error": "rate_limit_exceeded",
+                        "error": "rate_limited",
                         "kind": exc.kind,
                         "remaining": exc.remaining,
                         "reset_at": exc.reset_at,

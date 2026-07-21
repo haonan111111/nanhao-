@@ -1587,7 +1587,7 @@ so clients can show the active safeguards and their config:
 | HTTP | `error` | Trigger |
 | --- | --- | --- |
 | `400` | `content_safety_violation` | input/output moderation (mock heuristic) flags self-harm / violence / sexual / clinical-overreach / PII-leak / prompt-injection |
-| `429` | `rate_limit_exceeded` | the per-kind token bucket (or sliding window) is exhausted; includes a `Retry-After` header |
+| `429` | `rate_limited` | the per-kind token bucket (or sliding window) is exhausted; includes a `Retry-After` header |
 | `429` | `budget_exceeded` | session or daily token budget exhausted (distinguished from rate-limit only by the `error` field) |
 | `503` | `circuit_open` | the per-kind circuit breaker is open after sustained failures |
 
@@ -1614,7 +1614,7 @@ is preserved:
 
 ```json
 {
-  "error": "rate_limit_exceeded",
+  "error": "rate_limited",
   "kind": "llm",
   "remaining": 0,
   "reset_at": "2026-07-21T00:00:05+00:00",
