@@ -1361,7 +1361,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
             except PersonaNotFoundError as exc:
                 json_response(
                     self,
-                    {"error": "unknown_persona", "message": str(exc)},
+                    with_avatar_error({"error": "unknown_persona", "message": str(exc)}),
                     status=400,
                 )
                 return
@@ -1457,7 +1457,7 @@ class PrototypeHandler(SimpleHTTPRequestHandler):
             except PersonaNotFoundError as exc:
                 json_response(
                     self,
-                    {"error": "unknown_persona", "message": str(exc)},
+                    with_avatar_error({"error": "unknown_persona", "message": str(exc)}),
                     status=400,
                 )
                 return
