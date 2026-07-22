@@ -18,6 +18,16 @@ import consentMod from "../consent.js";
 import disclosureMod from "../disclosure.js";
 import localStateMod from "../local-state.js";
 import dataControlsMod from "../data-controls.js";
+import cryptoMod from "../crypto.js";
+
+// `local-state.js` (LocalStateStore) references `FrontendCrypto` as a *global*
+// for its AES-GCM-256 at-rest encryption. Under Node, crypto.js only attaches
+// `module.exports` (not a global), so the LocalStateStore tests fail with
+// `ReferenceError: FrontendCrypto is not defined`. Inject the global here
+// (test-scaffold wiring only -- no product source is touched). This mirrors the
+// successful crypto.test.mjs path (which imports crypto.js) for the missing
+// global object.
+globalThis.FrontendCrypto = cryptoMod;
 
 const { checkGate, ConsentController } = consentMod;
 const DisclosureHelper = disclosureMod;
@@ -158,35 +168,37 @@ function freshStore() {
   return new LocalStateStore({ storage: createMemoryStorage() });
 }
 
-test("LocalStateStore: get/set round-trips mirrored fields", () => {
+test("LocalStateStore: get/set round-trips mirrored fields", async () => {
   const store = freshStore();
-  store.set("nickname", "小伙伴");
-  store.set("summaryMemory", ["a", "b"]);
-  assert.equal(store.get("nickname"), "小伙伴");
-  assert.deepEqual(store.get("summaryMemory"), ["a", "b"]);
+  // local-state.js encrypts at rest with AES-GCM-256 (Web Crypto), so every
+  // read/write method is async and must be awaited (returns a Promise).
+  await store.set("nickname", "小伙伴");
+  await store.set("summaryMemory", ["a", "b"]);
+  assert.equal(await store.get("nickname"), "小伙伴");
+  assert.deepEqual(await store.get("summaryMemory"), ["a", "b"]);
 });
 
-test("LocalStateStore.clearAll: clears summary+full history, keeps consents + deviceTrust", () => {
+test("LocalStateStore.clearAll: clears summary+full history, keeps consents + deviceTrust", async () => {
   const store = freshStore();
-  store.set("summaryMemory", ["s1", "s2"]);
-  store.set("fullHistory", [{ user: "u", ai: "a" }]);
-  store.set("consents", { policy_version: "1.0.0", scopes: { policy_agreement: { active: true } } });
-  store.set("deviceTrust", { paired_devices: [{ device_id: "prototype-device" }] });
+  await store.set("summaryMemory", ["s1", "s2"]);
+  await store.set("fullHistory", [{ user: "u", ai: "a" }]);
+  await store.set("consents", { policy_version: "1.0.0", scopes: { policy_agreement: { active: true } } });
+  await store.set("deviceTrust", { paired_devices: [{ device_id: "prototype-device" }] });
 
-  store.clearAll();
+  await store.clearAll();
 
-  assert.deepEqual(store.get("summaryMemory"), []);
-  assert.deepEqual(store.get("fullHistory"), []);
+  assert.deepEqual(await store.get("summaryMemory"), []);
+  assert.deepEqual(await store.get("fullHistory"), []);
   // Append-only ledger + pairing records are preserved across clearAll().
-  assert.deepEqual(store.get("consents"), { policy_version: "1.0.0", scopes: { policy_agreement: { active: true } } });
-  assert.deepEqual(store.get("deviceTrust"), { paired_devices: [{ device_id: "prototype-device" }] });
+  assert.deepEqual(await store.get("consents"), { policy_version: "1.0.0", scopes: { policy_agreement: { active: true } } });
+  assert.deepEqual(await store.get("deviceTrust"), { paired_devices: [{ device_id: "prototype-device" }] });
 });
 
-test("LocalStateStore.exportAll: isomorphic to memory.export.v1", () => {
+test("LocalStateStore.exportAll: isomorphic to memory.export.v1", async () => {
   const store = freshStore();
-  store.set("summaryMemory", ["hello"]);
-  store.set("fullHistory", [{ user: "hi", ai: "yo" }]);
-  const out = store.exportAll();
+  await store.set("summaryMemory", ["hello"]);
+  await store.set("fullHistory", [{ user: "hi", ai: "yo" }]);
+  const out = await store.exportAll();
   assert.equal(out.schema_version, "memory.export.v1");
   assert.equal(out.anonymized, false);
   assert.deepEqual(out.summaryMemory, ["hello"]);

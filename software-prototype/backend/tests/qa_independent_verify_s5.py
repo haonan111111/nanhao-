@@ -66,6 +66,13 @@ REPO_ROOT = BACKEND_DIR.parent
 FRONTEND_DIR = REPO_ROOT / "frontend"
 sys.path.insert(0, str(BACKEND_DIR))
 
+# Ensure the tests dir is importable so we can reuse the canonical Stage-8
+# harness isolation helper (harness_base.isolate_runtime) -- the key to fixing
+# the 423 key_locked cluster.
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
 PY = r"C:\Users\Administrator\.workbuddy\binaries\python\versions\3.13.12\python.exe"
 NODE = r"C:\Users\Administrator\.workbuddy\binaries\node\versions\22.22.2\node.exe"
 
@@ -76,6 +83,7 @@ from services.device_commands import ALLOWED_AVATAR_STATES  # noqa: E402
 from services.provider_status import build_provider_status  # noqa: E402
 from services.rate_limit import rate_limiter  # noqa: E402
 from services.retry import get_circuit_status, reset_circuits  # noqa: E402
+from harness_base import isolate_runtime  # noqa: E402
 
 EXPECTED_9_STATES = {
     "idle", "listening", "thinking", "speaking",
@@ -194,12 +202,15 @@ def _find_avatar_state_command(device_commands: list[dict]) -> dict | None:
 
 
 def main() -> int:
-    # Isolate all persisted files in a temp dir so we never touch runtime-data.
+    # Isolate ALL persisted files (state / consents / device-trust / the master
+    # key) in a fresh temp dir using the canonical Stage-8 isolation pattern.
+    # This redirects the key-manager globals to a freshly-generated, device-only
+    # (UNLOCKED) master key -- exactly what the old harness lacked (it only
+    # redirected DATA_DIR / STATE_FILE / ConsentLedger and kept the shared
+    # passphrase-locked runtime-data/master.key, so every request returned
+    # 423 key_locked: the 100%-failure cluster).
     tmp = tempfile.mkdtemp(prefix="qa_s5_")
-    server.DATA_DIR = Path(tmp)
-    server.STATE_FILE = Path(tmp) / "state.json"
-    server.ConsentLedger.DEFAULT_CONSENTS_FILE = Path(tmp) / "consents.json"
-
+    isolate_runtime(Path(tmp))
     clear_ai_companion_env()
 
     srv = _Server(port=8787)
@@ -545,8 +556,33 @@ def main() -> int:
         # "error" field -- that is NOT an unittest failure, so we do
         # NOT forbid that substring; we only rely on rc==0 + the
         # "Ran N tests" summary line.
+        # 9a) Stage-4 unittest suite (expect OK).
+        # The discover is run as a self-isolating bootstrap: we import
+        # harness_base and call clear_ai_companion_env() + isolate_runtime()
+        # INSIDE the subprocess *before* any test module imports ``server``,
+        # so the entire discovered suite runs against an isolated, UNLOCKED
+        # temp master key. (harness_base.isolate_runtime patches in-process
+        # module globals only -- it does not set an env var -- so the
+        # isolation must be applied within the subprocess, not the parent.)
+        # This eliminates the shared-locked-key 423 cluster that previously
+        # made the embedded discover fail. NOTE: two pre-existing product
+        # tests (test_load_state vanishing-file guard + memory_export
+        # purge_expired retention) are unrelated product bugs and are out of
+        # the K1-K4 scaffolding scope (they require product-source edits).
+        _bootstrap = (
+            "import sys, tempfile; "
+            "sys.path.insert(0, 'tests'); "
+            "import harness_base; "
+            "harness_base.clear_ai_companion_env(); "
+            "harness_base.isolate_runtime("
+            "__import__('pathlib').Path(tempfile.mkdtemp(prefix='qa_s5_iso_'))); "
+            "import unittest; "
+            "suite = unittest.TestLoader().discover('tests', pattern='test_*.py'); "
+            "res = unittest.TextTestRunner(verbosity=1).run(suite); "
+            "sys.exit(0 if res.wasSuccessful() else 1)"
+        )
         r1 = subprocess.run(
-            [PY, "-S", "-m", "unittest", "discover", "-s", "tests"],
+            [PY, "-S", "-c", _bootstrap],
             cwd=str(BACKEND_DIR), capture_output=True, text=True,
         )
         _combined = (r1.stdout or "") + "\n" + (r1.stderr or "")

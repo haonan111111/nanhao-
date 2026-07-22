@@ -35,7 +35,15 @@ from urllib.request import Request, urlopen
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
+# Ensure the tests dir is importable so we can reuse the canonical Stage-8
+# harness isolation helper (harness_base.isolate_runtime /
+# clear_ai_companion_env) -- the key to fixing the 423 key_locked cluster.
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
 import server  # noqa: E402
+from harness_base import clear_ai_companion_env, isolate_runtime  # noqa: E402
 from services import content_safety as cs_mod  # noqa: E402
 from services import exceptions as exc_mod  # noqa: E402
 from services.ai_metrics import reset as ai_metrics_reset, snapshot as ai_metrics_snapshot  # noqa: E402
@@ -137,16 +145,16 @@ class _FailHandler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    # Isolate all persisted files in a temp dir so we never touch runtime-data.
+    # Isolate ALL persisted files (state / consents / device-trust / the master
+    # key) in a fresh temp dir using the canonical Stage-8 isolation pattern.
+    # This redirects the key-manager globals to a freshly-generated, device-only
+    # (UNLOCKED) master key -- exactly what the old harness lacked. It only
+    # redirected server.DATA_DIR / STATE_FILE / ConsentLedger and kept pointing
+    # at the shared (passphrase-locked) runtime-data/master.key, so every
+    # request returned 423 key_locked (the 100%-failure cluster).
     tmp = tempfile.mkdtemp(prefix="qa_s4_")
-    server.DATA_DIR = Path(tmp)
-    server.STATE_FILE = Path(tmp) / "state.json"
-    server.ConsentLedger.DEFAULT_CONSENTS_FILE = Path(tmp) / "consents.json"
-
-    # Baseline: clear any inherited AI_COMPANION_* env so scenarios are
-    # deterministic.
-    for k in [k for k in os.environ if k.startswith("AI_COMPANION_")]:
-        os.environ.pop(k, None)
+    isolate_runtime(Path(tmp))
+    clear_ai_companion_env()
 
     srv = _Server()
     fails = 0

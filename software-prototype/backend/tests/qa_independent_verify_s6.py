@@ -53,7 +53,15 @@ import sys  # noqa: E402
 
 sys.path.insert(0, str(BACKEND_DIR))
 
+# Ensure the tests dir is importable so we can reuse the canonical Stage-8
+# harness isolation helper (harness_base.isolate_runtime) -- the key to fixing
+# the 423 key_locked cluster.
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
 import server  # noqa: E402
+from harness_base import isolate_runtime  # noqa: E402
 from services.policy_version import PolicyVersion  # noqa: E402
 from services import consent_ledger as consent_ledger_mod  # noqa: E402
 from services import device_pairing as device_pairing_mod  # noqa: E402
@@ -192,21 +200,14 @@ def _has_forbidden_text(text: str) -> bool:
 # Main
 # --------------------------------------------------------------------------- #
 def main() -> int:
-    # Isolate all persisted files in a temp dir so we never touch runtime-data.
+    # Isolate ALL persisted files (state / consents / device-trust / the master
+    # key) in a fresh temp dir using the canonical Stage-8 isolation pattern.
+    # This redirects the key-manager globals to a freshly-generated, device-only
+    # (UNLOCKED) master key -- fixing the 423 key_locked cluster the old harness
+    # hit when it only redirected DATA_DIR / STATE_FILE / consents / trust and
+    # kept pointing at the shared (passphrase-locked) runtime-data/master.key.
     tmp = tempfile.mkdtemp(prefix="qa_s6_")
-    server.DATA_DIR = Path(tmp)
-    server.STATE_FILE = Path(tmp) / "state.json"
-    # Redirect the consent ledger + device trust ledger to the isolated temp
-    # dir. IMPORTANT: get_default() resolves DEFAULT_CONSENTS_FILE /
-    # DEFAULT_TRUST_FILE against the *module* globals (method free-variables are
-    # looked up in the defining module's namespace, NOT the class body), so we
-    # must patch the module-level constants -- patching only the class attribute
-    # would be silently ignored and the harness would pollute runtime-data.
-    consent_ledger_mod.DEFAULT_CONSENTS_FILE = Path(tmp) / "consents.json"
-    device_pairing_mod.DEFAULT_TRUST_FILE = Path(tmp) / "device_trust.json"
-    # Keep the class attributes in sync too (harmless; covers any direct reads).
-    ConsentLedger.DEFAULT_CONSENTS_FILE = consent_ledger_mod.DEFAULT_CONSENTS_FILE
-    DeviceTrustLedger.DEFAULT_TRUST_FILE = device_pairing_mod.DEFAULT_TRUST_FILE
+    isolate_runtime(Path(tmp))
 
     # Deterministic, mock-everything environment (no inherited secrets / config).
     clear_ai_companion_env()

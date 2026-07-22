@@ -24,7 +24,16 @@ BACKEND = Path(__file__).resolve().parent.parent
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
+# Ensure the tests dir is importable so we can reuse the canonical Stage-8
+# harness isolation helper (harness_base.isolate_runtime /
+# clear_ai_companion_env). The old harness lacked key isolation and hit a
+# spurious 423 key_locked against the shared (locked) runtime-data/master.key.
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
 import server as S  # noqa: E402
+from harness_base import clear_ai_companion_env, isolate_runtime  # noqa: E402
 from services import device_pairing as DP  # noqa: E402
 from services.device_adapters import get_device_adapter  # noqa: E402
 from services.device_adapter_status import build_device_adapter_status  # noqa: E402
@@ -68,14 +77,20 @@ class _StubLLM:
 
 # --------------------------------------------------------------------------- #
 # Isolate runtime data so we never pollute the real repo state.
+#
+# Use the canonical Stage-8 isolation pattern (harness_base.isolate_runtime):
+# it redirects EVERY persisted file -- state / consents / device-trust AND the
+# master key -- at a fresh temp dir backed by a device-only (UNLOCKED) master
+# key. The old harness only redirected server.DATA_DIR / STATE_FILE and kept
+# pointing at the shared runtime-data/master.key. When that shared key is in
+# passphrase-locked mode the server answers every request with 423 key_locked,
+# which was the 100%-failure cluster. A fresh temp key is never locked, so the
+# honest 423 path stays available (and is still asserted elsewhere) without the
+# spurious environment-driven failures here.
 # --------------------------------------------------------------------------- #
 TMP = Path(tempfile.mkdtemp(prefix="qa_stage3_"))
-S.DATA_DIR = TMP
-S.STATE_FILE = TMP / "state.json"
-DP.DEFAULT_TRUST_FILE = TMP / "device_trust.json"
-DP.DeviceTrustLedger.DEFAULT_TRUST_FILE = TMP / "device_trust.json"
-if DP.DEFAULT_TRUST_FILE.exists():
-    DP.DEFAULT_TRUST_FILE.unlink()
+clear_ai_companion_env()
+isolate_runtime(TMP)
 
 
 # --------------------------------------------------------------------------- #
@@ -183,10 +198,21 @@ def test_pairing_and_gate(port):
     check("/device/trust does NOT expose token_hash", "token_hash" not in raw, f"keys={list(resp.keys())}")
 
     # File on disk stores only the hash; plaintext token never stored.
-    on_disk = json.loads(DP.DEFAULT_TRUST_FILE.read_text(encoding="utf-8"))
-    records = on_disk["records"]
-    check("trust file uses append-only records with token_hash only", all("token_hash" in r for r in records) and all(r.get("token_hash") != token for r in records), f"num_records={len(records)}")
-    check("plaintext token never persisted to disk", token not in json.dumps(on_disk), "ok")
+    # The trust file is an encrypted at-rest envelope (Stage7 P1-3), so load it
+    # via the ledger (which decrypts) rather than reading the raw ciphertext.
+    on_disk_ledger = DP.DeviceTrustLedger.load(DP.DEFAULT_TRUST_FILE)
+    records = on_disk_ledger._records
+    check(
+        "trust file uses append-only records with token_hash only",
+        all(getattr(r, "token_hash", None) for r in records)
+        and all(getattr(r, "token_hash", None) != token for r in records),
+        f"num_records={len(records)}",
+    )
+    check(
+        "plaintext token never persisted to disk",
+        token not in json.dumps([vars(r) for r in records]),
+        "ok",
+    )
 
     # Unpair -> revoked, command again 403.
     code, _ = http("POST", port, "/device/unpair", body={"device_id": dev})

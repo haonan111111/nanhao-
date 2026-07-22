@@ -4,12 +4,41 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from services.consent_ledger import ConsentLedger, ConsentScope
-from services.policy_version import PolicyVersion
+# Make the backend package importable. When this module is loaded via unittest
+# discovery from the tests/ start directory, `services` is NOT on the path, so
+# the bare `from services...` import raises ModuleNotFoundError: No module named
+# 'services'. Insert the backend dir (this mirrors the other test modules, e.g.
+# test_device_pairing.py) -- no product source is touched.
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+# Ensure the tests dir is importable so we can reuse the canonical Stage-8
+# harness isolation helper (harness_base.isolate_runtime). The consent ledger
+# encrypts its records with the master key; in the shared environment that key
+# is passphrase-locked, so _master_key() raises KeyLockedError. Redirecting the
+# KeyManager to a fresh, device-only (UNLOCKED) temp key via isolate_runtime is
+# the same isolation pattern the Stage-8 harnesses use -- no product source is
+# touched, and the ledger's own data files stay on their per-test temp paths.
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from services.consent_ledger import ConsentLedger, ConsentScope  # noqa: E402
+from services.policy_version import PolicyVersion  # noqa: E402
+from harness_base import isolate_runtime  # noqa: E402
+
+# Isolate the master key at a fresh, device-only (UNLOCKED) temp location.
+# consent_ledger._master_key() calls KeyManager.get_default().ensure(), which
+# generates an unlocked key here -- never touching the shared
+# runtime-data/master.key. This is the root-cause fix behind the consent-ledger
+# tests (the same shared-locked-key issue that caused the K1 423 cluster).
+isolate_runtime(Path(tempfile.mkdtemp(prefix="qa_consent_")))
 
 
 class ConsentLedgerTests(unittest.TestCase):
@@ -36,14 +65,18 @@ class ConsentLedgerTests(unittest.TestCase):
         ledger.revoke(ConsentScope.ADULT_OPT_IN, PolicyVersion.current())
 
         self.assertFalse(ledger.has_active_consent(ConsentScope.ADULT_OPT_IN.value))
-        # The file must contain BOTH the active and the revoked record (history
-        # is never rewritten).
-        raw = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual(2, len(raw["records"]))
-        self.assertEqual("active", raw["records"][0]["status"])
-        self.assertEqual("revoked", raw["records"][1]["status"])
-        self.assertIsNone(raw["records"][0]["revoked_at"])
-        self.assertIsNotNone(raw["records"][1]["revoked_at"])
+        # The on-disk file is an encrypted at-rest envelope (Stage7 P1-3), so we
+        # verify the append-only history by re-loading it -- which decrypts --
+        # rather than reading the raw ciphertext. The file (and the reloaded
+        # ledger) must contain BOTH the active and the revoked record: history
+        # is never rewritten.
+        reloaded = ConsentLedger.load(self.path)
+        records = reloaded._records
+        self.assertEqual(2, len(records))
+        self.assertEqual("active", records[0].status)
+        self.assertEqual("revoked", records[1].status)
+        self.assertIsNone(records[0].revoked_at)
+        self.assertIsNotNone(records[1].revoked_at)
 
     def test_version_binding_invalidates_old_consents(self) -> None:
         ledger = self._ledger()

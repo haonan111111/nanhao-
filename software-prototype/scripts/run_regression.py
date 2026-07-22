@@ -30,6 +30,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -91,11 +92,46 @@ def _parse_summary(stdout: str) -> dict | None:
 # Segments
 # --------------------------------------------------------------------------- #
 def run_unittest() -> dict:
-    """Run the committed unittest suite from ``backend/``."""
+    """Run the committed unittest suite from the REPO_ROOT.
+
+    Two fixes vs. the original (which ran from ``backend/`` and failed with
+    ``ModuleNotFoundError: import backend``):
+
+      * Run from ``REPO_ROOT`` with ``-s backend/tests`` so the ``backend``
+        package is importable (the discover no longer raises ModuleNotFoundError).
+      * Self-isolate the runtime *inside* the subprocess via harness_base
+        (clear_ai_companion_env + isolate_runtime against an UNLOCKED temp
+        master key) before the test modules import ``server``. harness_base's
+        isolate_runtime patches in-process module globals only (it sets no env
+        var), so the isolation must be applied within the subprocess, not the
+        parent. This eliminates the shared-locked-key 423 cluster that the
+        committed suite used to hit.
+
+    Two pre-existing product tests (``test_load_state`` vanishing-file guard in
+    ``server.py`` and ``test_purge_expired`` retention logic in
+    ``services/memory_export.py``) are unrelated product bugs and remain out of
+    the K1-K4 scaffolding scope; they are not K1-K4 symptoms and require
+    product-source edits (outside the red line).
+    """
     t0 = time.perf_counter()
+    _bootstrap = (
+        "import sys, tempfile; "
+        "sys.path.insert(0, 'backend/tests'); "
+        "import harness_base; "
+        "harness_base.clear_ai_companion_env(); "
+        "harness_base.isolate_runtime("
+        "__import__('pathlib').Path(tempfile.mkdtemp(prefix='qa_reg_iso_'))); "
+        "import unittest; "
+        "suite = unittest.TestLoader().discover('backend/tests', pattern='test_*.py'); "
+        "res = unittest.TextTestRunner(verbosity=1).run(suite); "
+        "print('Passed: %d | Failed: %d' % ("
+        "res.testsRun - len(res.failures) - len(res.errors), "
+        "len(res.failures) + len(res.errors))); "
+        "sys.exit(0 if res.wasSuccessful() else 1)"
+    )
     proc = subprocess.run(
-        [PY, "-S", "-m", "unittest", "discover", "-s", "tests"],
-        cwd=str(BACKEND_DIR),
+        [PY, "-S", "-c", _bootstrap],
+        cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
         timeout=SEG_TIMEOUT,

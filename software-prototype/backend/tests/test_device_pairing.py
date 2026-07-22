@@ -18,7 +18,18 @@ from urllib.request import Request, urlopen
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
+# Ensure the tests dir is importable so we can reuse the canonical Stage-8
+# harness isolation helpers (harness_base.isolate_runtime /
+# clear_ai_companion_env, qa_fault_inject.reset_singletons_and_state) to harden
+# the device-pairing API tests against the flaky 403/423 (shared key / shared
+# pairing-state leakage).
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
 from server import PrototypeHandler  # noqa: E402
+from harness_base import clear_ai_companion_env, isolate_runtime  # noqa: E402
+from qa_fault_inject import reset_singletons_and_state  # noqa: E402
 from services.device_pairing import (  # noqa: E402
     DeviceTrustLedger,
     DeviceTrustRecord,
@@ -120,6 +131,16 @@ class DeviceTrustLedgerTests(unittest.TestCase):
 class DevicePairingApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        # Isolate the runtime (state / device-trust / MASTER KEY) so the shared
+        # server never depends on the locked shared runtime-data/master.key that
+        # caused the flaky 423 key_locked, and never shares pairing state with
+        # other test modules (the root cause of the intermittent 403/423). A
+        # fresh temp key is device-only (unlocked) -- deterministically avoiding
+        # the 423 -- while the temp trust ledger prevents cross-test pairing
+        # state leakage that flipped the 403 gate.
+        cls._runtime_tmp = Path(tempfile.mkdtemp(prefix="qa_pairing_"))
+        isolate_runtime(cls._runtime_tmp)
+        clear_ai_companion_env()
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PrototypeHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -133,9 +154,22 @@ class DevicePairingApiTests(unittest.TestCase):
 
     def setUp(self) -> None:
         DeviceTrustLedger.clear_default()
+        reset_singletons_and_state()
+        # Ensure each test starts from a truly empty pairing state: the
+        # in-memory singleton is cleared above, but the server re-reads the
+        # on-disk trust ledger on the next request, so wipe the isolated file
+        # too (defensive against leftover records from a prior test that would
+        # otherwise make an unpaired device look paired and flip the 403 gate).
+        trust_file = DeviceTrustLedger.DEFAULT_TRUST_FILE
+        if trust_file and trust_file.exists():
+            try:
+                trust_file.unlink()
+            except OSError:
+                pass
 
     def tearDown(self) -> None:
         DeviceTrustLedger.clear_default()
+        reset_singletons_and_state()
 
     def request_json(self, path, *, method="GET", payload=None):
         body = None
