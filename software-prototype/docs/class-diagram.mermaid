@@ -1,128 +1,154 @@
+```mermaid
 classDiagram
+    class HarnessBase {
+        <<backend: backend/tests/harness_base.py (new)>>
+        +check(name: str, ok: bool, detail: str) bool
+        +clear_ai_companion_env() void
+        +isolate_runtime(tmp: Path) void
+        +NODE_BIN: Path
+        +summarize_and_exit(results) int
+    }
+    class _Server {
+        <<backend: backend/tests/harness_base.py (new)>>
+        +port: int
+        +base: str
+        +__init__(port: int)
+        +request(path, method, payload) tuple~int,dict,dict~
+        +stop() void
+    }
+    class QaFaultInject {
+        <<backend: backend/tests/qa_fault_inject.py (new)>>
+        +env_context(**overrides) contextmanager
+        +reset_singletons_and_state() void
+        +start_stub_server() tuple~ThreadingHTTPServer,thread~
+        +get_drop_reason_counts(diag: dict) dict
+    }
+    class _FailHandler {
+        <<backend: backend/tests/qa_fault_inject.py (new)>>
+        +do_POST() void
+    }
+    class MockTransport {
+        <<backend: backend/tests/qa_mock_transport.py (new)>>
+        +MockLatencyAdapter
+        +MockReorderAdapter
+        +DropAlwaysAdapter
+        +execute(command) DeviceExecutionResult
+    }
+    class LongRunEngine {
+        <<backend: backend/tests/qa_longrun_engine.py (new)>>
+        +rounds: int
+        +interval_ms: int
+        +inject_round(n: int) dict
+        +snapshot_tracemalloc() tuple~int,int~
+        +assert_memory_growth() bool
+        +record_latency(kind, ms) void
+        +perf_baseline() dict
+    }
+    class QaLongRun {
+        <<backend: backend/tests/qa_long_run.py (new)>>
+        +main() int
+        +run_soak_503() int
+    }
+    class QaLongRunRestart {
+        <<backend: backend/tests/qa_longrun_restart.py (new)>>
+        +assert_reload_consistency(srv) int
+    }
+    class NetworkFailureHarness {
+        <<backend: backend/tests/qa_network_failure.py (new)>>
+        +phase_transport_drop(srv, loop) int
+        +phase_backend_down(srv, loop) int
+        +phase_recovery(srv, loop) int
+    }
+    class NetFailAsserts {
+        <<backend: backend/tests/qa_netfail_asserts.py (new)>>
+        +assert_dropped_covered(cmd_ids, pending) bool
+        +assert_loop_state(events, expect) bool
+        +assert_no_silent_drop(diag) bool
+        +assert_no_secret_leak(text) bool
+    }
+    class ProviderFailureHarness {
+        <<backend: backend/tests/qa_provider_failure.py (new)>>
+        +inject_503_circuit(srv) int
+        +inject_rate_limit(srv) int
+        +inject_budget(srv) int
+        +inject_content_safety(srv) int
+        +inject_clinical(srv) int
+        +inject_age_consent(srv) int
+    }
+    class ProviderSoakRunner {
+        <<backend: backend/tests/qa_provider_soak.py (new)>>
+        +run(cycles, window_ms) int
+    }
+    class RegressionRunner {
+        <<backend: scripts/run_regression.py (new)>>
+        +run_unittest() dict
+        +run_independent_harnesses() dict
+        +run_frontend_tests() dict
+        +aggregate() dict
+        +write_json(path) void
+    }
+    class DeviceControlLoop {
+        <<backend: tools/device_control_loop.py (reused)>>
+        +run() LoopReport
+        +stop(reason) void
+        +state: LoopState
+    }
+    class HttpDeviceCommandClient {
+        <<backend: tools/mock_device_runner.py (reused)>>
+        +get_pending(device_id, limit) dict
+        +post_event(type, detail) dict
+        +ack_commands(command_ids, device_id) dict
+        +nack_commands(command_ids, device_id) dict
+    }
+    class DeviceAdapter {
+        <<backend: services/device_adapters/base.py (reused)>>
+        +name: str
+        +capabilities() list~str~
+        +execute(command) DeviceExecutionResult
+    }
+    class DropUndeliverable {
+        <<backend: services/device_commands.py (reused)>>
+        +drop_undeliverable_device_commands(state) list
+    }
+    class ServerHandler {
+        <<backend: backend/server.py (reused)>>
+        +GET /device/commands/pending
+        +POST /device/commands/nack
+        +GET /diagnostics
+        +GET /security/status
+        +POST /session/message
+        +POST /memory/reminders
+        +POST /device/commands
+    }
     class CryptoStore {
-        <<backend: backend/crypto_store.py (new)>>
-        +ENVELOPE_VERSION: str
-        +encrypt(plaintext: dict, key: bytes, salt: bytes, kdf: str) str
-        +decrypt(envelope: str, key: bytes) dict
-        +encrypt_bytes(raw: bytes, key: bytes, salt: bytes, kdf: str) str
-        +decrypt_bytes(envelope: str, key: bytes) bytes
-        -_derive_keys(mk: bytes) tuple~bytes,bytes~
-        -_keystream(enc_key: bytes, nonce: bytes, length: int) bytes
+        <<backend: services/crypto_store.py (reused)>>
+        +is_envelope(text) bool
     }
     class KeyManager {
-        <<backend: backend/key_manager.py (new)>>
-        -_cached_mk: bytes|None
-        +get_default() KeyManager
-        +ensure() void
+        <<backend: services/key_manager.py (reused)>>
         +get_key() bytes
-        +load(passphrase: str|None) bytes
-        +unlock(passphrase: str) void
-        +set_passphrase(passphrase: str, old: str|None) void
-        +rotate() void
-        +erase() void
-    }
-    class DecryptionError {
-        <<backend: services/exceptions.py (new)>>
-        +reason: str
-    }
-    class KeyLockedError {
-        <<backend: services/exceptions.py (new)>>
-    }
-    class ServerState {
-        <<backend: backend/server.py (modified)>>
-        +load_state() dict
-        +save_state(state: dict) void
-        +do_GET() void
-        +do_POST() void
-        +do_DELETE() void
-    }
-    class ConsentLedger {
-        <<backend: services/consent_ledger.py (modified)>>
-        +load(path) ConsentLedger
-        +_persist() void
-    }
-    class DeviceTrustLedger {
-        <<backend: services/device_pairing.py (modified)>>
-        +load(path) DeviceTrustLedger
-        +_persist() void
-    }
-    class MemoryExporter {
-        <<backend: services/memory_export.py (modified)>>
-        +export(state, anonymize, passphrase) dict
-        +purge_expired(state, retention_ms) int
-    }
-    class FrontendCrypto {
-        <<frontend: frontend/crypto.js (new)>>
-        +aesGcmEncrypt(plain, key) str
-        +aesGcmDecrypt(env, key) bytes
-        +deriveKek(passphrase, salt) Promise~CryptoKey~
-        +hmac(data, key) Promise~str~
-        +wrapExport(payload, passphrase) Promise~str~
-    }
-    class LocalStateStore {
-        <<frontend: frontend/local-state.js (modified)>>
-        +read() dict
-        +write(data) void
-        +clearAll() void
-    }
-    class DataControls {
-        <<frontend: frontend/data-controls.js (modified)>>
-        +exportData(anon) void
-        +requestDelete() void
-        +confirmErase(confirmText) void
-    }
-    class SecurityController {
-        <<frontend: frontend/security.js (new)>>
-        +status() Promise~dict~
-        +unlock(pw) Promise~void~
-        +setPassphrase(pw, old) Promise~void~
-        +rotateKey() Promise~void~
-        +erase() Promise~void~
-    }
-    class SetupWizard {
-        <<frontend: frontend/setup-wizard.js (modified)>>
-        +renderStep() void
-        +submit() void
-    }
-    class SettingsView {
-        <<frontend: frontend/settings.js (modified)>>
-        +_sectionSecurity() str
-    }
-    class AppController {
-        <<frontend: app.js (modified)>>
-        +bootSecurity() void
-        +routeSecurity(action) void
-    }
-    class BackendAPI {
-        <<reused + new /security/* endpoints>>
-        GET /security/status
-        POST /security/unlock
-        POST /security/passphrase
-        POST /security/rotate-key
-        POST /security/erase
-        POST /security/verify-export
-        GET /memory/export
-        DELETE /memory/full-history
     }
 
-    CryptoStore ..> DecryptionError : raises on HMAC fail
-    KeyManager ..> DecryptionError : raises (wrong passphrase)
-    KeyManager ..> KeyLockedError : raises (not unlocked)
-    KeyLockedError --|> DecryptionError
-    ServerState ..> CryptoStore : uses
-    ServerState ..> KeyManager : get_key
-    ConsentLedger ..> CryptoStore : uses
-    DeviceTrustLedger ..> CryptoStore : uses
-    MemoryExporter ..> CryptoStore : integrity / encrypt
-    ServerState ..> ConsentLedger : get_default
-    ServerState ..> DeviceTrustLedger : get_default
-    LocalStateStore ..> FrontendCrypto : uses
-    DataControls ..> LocalStateStore : offline branch
-    DataControls ..> FrontendCrypto : export hmac
-    SecurityController ..> FrontendCrypto : derive / encrypt
-    SecurityController ..> BackendAPI : /security/*
-    SetupWizard ..> SecurityController : setPassphrase
-    SettingsView ..> SecurityController : status / erase / rotate
-    SettingsView ..> DataControls : export / delete
-    AppController ..> SecurityController : boot / route
-    AppController ..> BackendAPI : /security/*
+    HarnessBase <.. _Server : contains
+    HarnessBase <.. QaFaultInject : shared
+    HarnessBase <.. MockTransport : shared
+    QaLongRun ..> LongRunEngine : drives
+    QaLongRun ..> QaLongRunRestart : uses
+    QaLongRun ..> QaFaultInject : soak stub
+    NetworkFailureHarness ..> DeviceControlLoop : runs in thread
+    NetworkFailureHarness ..> NetFailAsserts : asserts
+    NetworkFailureHarness ..> QaFaultInject : stub / env
+    NetworkFailureHarness ..> MockTransport : inject drop
+    ProviderFailureHarness ..> QaFaultInject : stub 500
+    ProviderFailureHarness ..> ProviderSoakRunner : soak
+    RegressionRunner ..> HarnessBase : exit helper
+    DeviceControlLoop ..> HttpDeviceCommandClient : polls
+    DeviceControlLoop ..> DeviceAdapter : execute
+    HttpDeviceCommandClient ..> ServerHandler : HTTP GET/POST
+    ServerHandler ..> DropUndeliverable : dropped[]
+    ServerHandler ..> CryptoStore : is_envelope
+    ServerHandler ..> KeyManager : get_key
+    MockTransport ..|> DeviceAdapter : implements
+    QaLongRunRestart ..> CryptoStore : is_envelope
+    QaLongRunRestart ..> KeyManager : get_key
+```

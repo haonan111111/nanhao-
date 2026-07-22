@@ -1,0 +1,9 @@
+{
+  "name": "software-prototype",
+  "version": "1.0.0",
+  "private": true,
+  "description": "3D Hologram AI Companion (sellable prototype) regression entry point",
+  "scripts": {
+    "regression": "python scripts/run_regression.py"
+  }
+}

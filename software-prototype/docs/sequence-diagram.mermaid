@@ -1,141 +1,152 @@
+```mermaid
 sequenceDiagram
-    participant H as Handler(server.py)
-    participant KM as KeyManager
-    participant CS as CryptoStore
-    participant F as runtime-data/state.json
+    participant H as qa_long_run(Harness)
+    participant E as LongRunEngine
+    participant S as Server(ThreadingHTTPServer)
+    participant M as tracemalloc
+    participant K as CryptoStore/KeyManager
+    participant D as /diagnostics & /security/status
 
-    Note over H,F: 落盘 save_state
-    H->>KM: get_key()
-    KM-->>H: MK (32B, 进程内缓存)
-    H->>CS: encrypt(state_dict, MK)
-    CS->>CS: enc_key/mac_key = HMAC(MK)
-    CS->>CS: nonce=secrets.token_bytes(16)
-    CS->>CS: keystream=HMAC(enc_key, nonce‖i)
-    CS->>CS: ciphertext=plaintext⊕keystream
-    CS->>CS: hmac=HMAC(mac_key, AAD)
-    CS-->>H: "1|none||b64nonce|b64hmac|b64ct"
-    H->>F: write_text(envelope)  %% 密文，非 JSON 明文
-
-    Note over H,F: 读取 load_state
-    H->>F: read_text()
-    F-->>H: envelope string
-    H->>KM: get_key()
-    KM-->>H: MK
-    H->>CS: decrypt(envelope, MK)
-    CS->>CS: 先验 HMAC(AAD) == hmac ?
-    alt HMAC 不匹配（篡改/密钥错）
-        CS-->>H: raise DecryptionError
-        H-->>H: 捕获 → 500 {error:"data_unavailable"}
-    else 校验通过
-        CS->>CS: keystream 解密还原 plaintext
-        CS-->>H: state_dict
+    H->>S: isolate_runtime(tmp) + _Server(port=8787)
+    H->>M: start()  %% 内存基线快照
+    loop 每轮 n in [1..AI_COMPANION_LONGRUN_ROUNDS]
+        H->>S: POST /session/message (chat)
+        H->>S: POST /memory/reminders (reminder)
+        H->>S: POST /device/commands (cmd)
+        S-->>H: 200 或诚实错误
+        H->>E: record_latency(kind, ms)
+        H->>S: GET /security/status + /diagnostics
+        H->>K: is_envelope(state.json) ? 可重载 ?
+        Note over H: 每轮断言 存活/状态一致/加密稳定
+        H->>M: 定期 get_traced_memory()  %% 快照
+        H->>H: sleep(AI_COMPANION_LONGRUN_INTERVAL_MS)
     end
+    H->>M: 峰值增长 = (peak-base)/base
+    alt 增长 >=15% 且绝对值 >=20MB
+        H->>H: check("内存增长越界") FAIL
+    end
+    Note over H: 内含 provider 间歇 soak（复用桩）
+    H->>S: kill + 重起 ThreadingHTTPServer (P1-1)
+    H->>K: is_envelope 仍成立 / load_state 可读 / status encryption_enabled
+    H->>D: 重启后数据完整一致、423 锁定保持
+    H->>M: stop()
+    H->>H: summarize_and_exit(_RESULTS)
+```
 
+```mermaid
 sequenceDiagram
-    participant U as User
-    participant SC as SecurityController(security.js)
-    participant B as BackendAPI
-    participant KM as KeyManager
-    participant F as runtime-data/* (key+data+ledger)
+    participant H as qa_network_failure(Harness)
+    participant S as Server(ThreadingHTTPServer)
+    participant C as HttpDeviceCommandClient
+    participant L as DeviceControlLoop(thread)
+    participant A as Adapter(serial_stub / DropAlways)
+    participant D as /diagnostics & /device/commands/pending
 
-    U->>SC: erase()  %% 经「删除我的数据」强确认
-    SC->>B: POST /security/erase
-    B->>KM: erase()
-    KM->>F: 随机字节覆写 master.key (best-effort)
-    KM->>F: unlink master.key
-    KM->>F: 覆写+unlink state.json / consents.json / device_trust.json
-    KM-->>B: 完成（MK/盐已销毁）
-    B-->>SC: 200 {erased:true, unrecoverable:true}
-    SC-->>U: 显式「已不可恢复」；触发重走首次向导
+    H->>S: isolate + _Server(port=8787)
+    H->>S: POST /device/commands (cmdX, device_id=prototype-device)
+    S-->>H: 200 (cmdX 入 state.deviceCommands, last_delivered_at=None)
+    H->>H: env SIMULATE_TRANSPORT_DROP=true (或注入 DropAlwaysAdapter)
+    H->>L: start(DeviceControlLoop, client=C, adapter=A, 短 poll/backoff)
+    loop 每轮 poll
+        L->>C: GET /device/commands/pending
+        C->>S: GET /device/commands/pending
+        S->>S: drop_undeliverable (标记 last_delivered_at=now)
+        S-->>C: items=[cmdX], dropped=[]
+        L->>A: execute(cmdX)
+        A-->>L: raise DeviceTransportError (掉线)
+        L->>L: is_connection_error=True → RECONNECTING + backoff
+        L->>C: POST /device/events loop.state_changed=RECONNECTING
+        C->>S: POST /device/events
+        S->>S: 派生 transport_downgrade 事件
+    end
+    H->>H: sleep > AI_COMPANION_DEVICE_ACK_TIMEOUT_MS
+    H->>C: GET /device/commands/pending (恢复后一次)
+    S->>S: cmdX last_delivered_at 超 ack_timeout → dropped reason=ack_timeout
+    S->>S: 记 command.ack_timeout 事件
+    S-->>C: dropped=[{command_id:cmdX, reason:"ack_timeout"}]
+    H->>D: GET /diagnostics → device_command_drops>=1, last_event=command.ack_timeout
+    H->>H: assert_dropped_covered([cmdX], pending)  %% 绝不无记录消失
+    H->>H: assert_loop_state(events, ["RECONNECTING"])  %% 诚实 RECONNECTING
+    Note over H: 后端在线 → 循环不 STOPPED（探针可达），但命令诚实掉落
+```
 
-    Note over U,F: 旧密文因 MK 销毁 → 不可解密（加密擦除完成）
-    Note over U,F: 绝不保留影子副本 / 交换区副本
-
+```mermaid
 sequenceDiagram
-    participant L as LocalStateStore(local-state.js)
-    participant C as FrontendCrypto(crypto.js)
-    participant S as localStorage(companion.local.v1)
-    participant IDB as IndexedDB(设备密钥)
+    participant H as qa_network_failure(Harness)
+    participant S as Server(已停 / 死端口)
+    participant C as HttpDeviceCommandClient(指向死端口)
+    participant L as DeviceControlLoop(thread)
+    participant D as /diagnostics
 
-    Note over L,S: 写入
-    L->>C: aesGcmEncrypt(data, key)
-    alt 用户设了口令
-        L->>C: deriveKek(passphrase, salt)
-        C-->>L: KEK (CryptoKey)
-    else 无口令
-        L->>IDB: 读/生成设备随机密钥
-        IDB-->>L: deviceKey
+    H->>H: 将 client 指向死端口 / 停掉 server
+    H->>L: start(DeviceControlLoop, client=C, 短 backoff, max_attempts=N)
+    loop 每轮 poll
+        L->>C: GET /device/commands/pending
+        C->>S: HTTP 不可达 (URLError)
+        L->>L: is_connection_error=True → RECONNECTING
+        L->>L: _reconnect(): backoff.register_attempt()
+        L->>C: 探针 GET /device/commands/pending (仍不可达)
+        C->>S: HTTP 不可达
     end
-    L->>C: aesGcmEncrypt(data, key)
-    C-->>L: "iv|tag|ciphertext" (base64)
-    L->>S: setItem(companion.local.v1, envelope)
-
-    Note over L,S: 读取
-    L->>S: getItem()
-    S-->>L: envelope
-    L->>C: aesGcmDecrypt(envelope, key)
-    alt 解密失败（密钥错/损坏）
-        C-->>L: raise
-        L-->>L: 显式报错（§6.5），绝不回退明文
-    else 成功
-        C-->>L: data
+    alt backoff.has_exceeded() (attempts>=max_attempts)
+        L->>L: state=STOPPED, stop(reason="max_reconnect_attempts")
+        L->>C: POST /device/events loop.state_changed=STOPPED
+        S->>S: 派生 reconnect_exhausted 事件
     end
+    H->>D: GET /diagnostics → last_event=reconnect_exhausted
+    H->>H: assert_loop_state(events, ["STOPPED"])  %% 诚实停止，不静默继续
+```
 
+```mermaid
 sequenceDiagram
-    participant U as User
-    participant DC as DataControls / SecurityController
-    participant B as BackendAPI
-    participant ME as MemoryExporter
-    participant CS as CryptoStore
+    participant H as qa_provider_failure(Harness)
+    participant S as Server(ThreadingHTTPServer)
+    participant F as _FailHandler(桩 500/超时)
+    participant D as /diagnostics(circuit)
 
-    U->>DC: 导出(原始/匿名, [口令?])
-    DC->>B: GET /memory/export?anonymize=&passphrase=
-    B->>ME: export(state, anonymize, passphrase)
-    ME->>ME: 构建 memory.export.v1
-    ME->>CS: hmac(payload, MK) -> integrity  %% 默认开且不可关
-    alt 提供了 passphrase
-        ME->>CS: encrypt(payload, KEK=PBKDF2(passphrase))
-        ME-->>B: {encrypted:true, envelope:"...", integrity?}
-    else 无口令
-        ME-->>B: {schema_version, exported_at, ..., integrity:"..."}
+    H->>S: isolate + _Server(port=8787)
+    Note over H: 单点故障（复用 Stage5 手法）
+    H->>F: start_stub_server() 返回 500
+    H->>S: POST /session/message (env 指向桩 base_url)
+    S->>F: provider HTTP 500
+    S-->>H: 503 {error:"provider_request_failed"|"circuit_open", avatar:{state:"error"}} 且无 reply
+    H->>H: check 诚实 error + 无 reply
+    H->>S: env RATE_LIMIT/BUDGET → 429; 内容安全→400; 临床→422; 年龄同意→403
+    S-->>H: 各自 {error, avatar:{state:"error"|"blocked"}} 且无 reply
+    Note over H: 间歇 soak（ProviderSoakRunner）
+    loop 周期 N
+        H->>F: start_stub_server() (注入 503)
+        H->>S: POST /session/message ×k
+        S-->>H: circuit_open → error 无 reply (诚实)
+        H->>F: shutdown() (恢复)
+        H->>S: POST /session/message ×k
+        S-->>H: 冷却后恢复 或 明确状态 (非永久卡死)
     end
-    B-->>DC: 下载（Blob）
-    Note over U,DC: 校验入口：POST /security/verify-export 或 scripts/verify_export.py
+    H->>D: GET /diagnostics → circuit_breaker.llm 状态机正确
+    H->>H: summarize_and_exit(_RESULTS)
+```
 
+```mermaid
 sequenceDiagram
-    participant U as User
-    participant W as SetupWizard
-    participant SC as SecurityController
-    participant B as BackendAPI
-    participant KM as KeyManager
+    participant R as run_regression.py
+    participant U as unittest discover
+    participant Q as 独立 harness 集
+    participant N as node --test (frontend)
+    participant J as deliverables/regression-latest.json
 
-    U->>W: 步骤「保护你的数据」
-    Note over U,W: 选 ① 仅设备绑定(推荐) ② 设备绑定+口令
-    U->>W: 提交
-    alt 选了口令
-        W->>SC: setPassphrase(passphrase)
-        SC->>B: POST /security/passphrase {passphrase}
-        B->>KM: set_passphrase(passphrase)  %% 包裹 MK，口令不落盘
-        KM-->>B: 200 {ok:true}
-    else 仅设备绑定
-        W->>SC: ensure()  %% KeyManager 已默认生成设备 MK
+    R->>R: 枚举 qa_independent_verify*.py (原+s4..s7) + 新三类
+    R->>U: python -S -m unittest discover -s tests (backend/)
+    U-->>R: rc, passed, failed, duration
+    R->>Q: 逐跑 python -S tests/qa_*.py (含新 long_run/network/provider)
+    Note over R: long-run 传 CI 短画像 AI_COMPANION_LONGRUN_ROUNDS=100
+    Q-->>R: 每段 rc + [PASS]/[FAIL] 计数
+    R->>N: node --test frontend/tests/*.test.mjs
+    N-->>R: rc + TAP 通过/失败
+    R->>R: aggregate() 汇总每段 检查数/通过/失败/耗时
+    R->>J: write_json(regression-latest.json)
+    alt 任一子段 rc!=0
+        R->>R: sys.exit(1)  %% CI 拦截
+    else 全通过
+        R->>R: sys.exit(0)
     end
-    SC-->>W: 完成 → 进入主界面
-
-sequenceDiagram
-    participant H as Handler(server.py)
-    participant CS as CryptoStore
-    participant FE as Frontend(app.js/SettingsView)
-    participant D as 报错弹窗(§6.5)
-
-    H->>CS: decrypt(envelope, MK)
-    CS-->>H: raise DecryptionError / KeyLockedError
-    alt KeyLockedError（口令模式未解锁）
-        H-->>FE: 423 {error:"key_locked"}
-        FE->>D: 弹出口令解锁框
-    else DecryptionError（篡改/密钥缺失）
-        H-->>FE: 500 {error:"data_unavailable", reason:"decryption_failed"}
-        FE->>D: 显式「数据不可用」：密钥缺失/口令错误/文件被篡改
-    end
-    D-->>FE: [重新输入口令] / [重置(安全擦除并重设)]
-    Note over FE,D: 绝不回退明文、绝不假装成功
+```
