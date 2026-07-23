@@ -168,7 +168,16 @@ def load_state() -> dict[str, Any]:
     """
     if not STATE_FILE.exists():
         return json.loads(json.dumps(DEFAULT_STATE, ensure_ascii=False))
-    raw = STATE_FILE.read_text(encoding="utf-8")
+    # File-read race: the state file can be removed (or briefly unreadable)
+    # between the existence check above and this read. Degrade honestly to a
+    # default/empty state instead of raising an uncaught FileNotFoundError.
+    # This is NOT a silent plaintext downgrade -- an encrypted envelope that
+    # IS read still goes through CryptoStore.decrypt, so tampering is still
+    # surfaced as a DecryptionError (HTTP 500).
+    try:
+        raw = STATE_FILE.read_text(encoding="utf-8")
+    except (FileNotFoundError, OSError):
+        return json.loads(json.dumps(DEFAULT_STATE, ensure_ascii=False))
     if CryptoStore.is_envelope(raw):
         # Encrypted at-rest envelope -> requires the master key. May raise
         # DecryptionError (tamper/wrong key) -> mapped to HTTP 500 by

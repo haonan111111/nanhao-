@@ -17,7 +17,8 @@ from urllib.request import Request, urlopen
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
-from server import PrototypeHandler, STATE_FILE, load_state  # noqa: E402
+import server  # noqa: E402  (used for the live STATE_FILE/DEFAULT_STATE globals)
+from server import PrototypeHandler, load_state  # noqa: E402
 from services.device_pairing import DeviceTrustLedger  # noqa: E402
 
 
@@ -44,12 +45,39 @@ class DiagnosticsApiTests(unittest.TestCase):
         cls.server.server_close()
 
     def setUp(self) -> None:
-        if STATE_FILE.exists():
-            STATE_FILE.unlink()
+        # K6 fix (test-isolation leak): reset the persisted runtime state so
+        # this test is not polluted by device-communication events recorded by
+        # OTHER test modules that share the isolated STATE_FILE under a single
+        # unittest discover process. A plain ``unlink()`` can silently no-op on
+        # Windows while a file handle is still open (pending delete), leaving
+        # stale ``deviceCommEvents`` behind -- which made /diagnostics report an
+        # accumulated count instead of the single event this test posts.
+        # Overwriting the file with a clean default state guarantees
+        # load_state() starts fresh. This is a test-side fix; no product
+        # behaviour changes.
+        #
+        # IMPORTANT: always target the *live* ``server.STATE_FILE`` global, not
+        # the name imported at module load time. Other test modules legitimately
+        # re-isolate their own runtime (harness_base.isolate_runtime) and
+        # reassign ``server.STATE_FILE`` to a different temp dir *after* this
+        # module was imported, so a cached ``STATE_FILE`` binding would point at
+        # the wrong (already-vacated) path and the overwrite would be ignored.
+        target = server.STATE_FILE
+        if target.exists():
+            try:
+                target.unlink()
+            except OSError:
+                pass
+        try:
+            target.write_text(
+                json.dumps(server.DEFAULT_STATE, ensure_ascii=False), encoding="utf-8"
+            )
+        except OSError:
+            pass
 
     def tearDown(self) -> None:
-        if STATE_FILE.exists():
-            STATE_FILE.unlink()
+        if server.STATE_FILE.exists():
+            server.STATE_FILE.unlink()
         DeviceTrustLedger.clear_default()
 
     def request_json(

@@ -249,7 +249,18 @@ class MemoryExporter:
         policy = dict(DEFAULT_CATEGORY_RETENTIONS)
         if retentions:
             policy.update({k: v for k, v in retentions.items() if k})
-        policy["fullHistory"] = retention_ms if policy.get("fullHistory") in (None, 0) else policy["fullHistory"]
+        # The legacy positional ``retention_ms`` (resolved from the env / default
+        # at line 246) always governs ``fullHistory`` -- that is the original
+        # purge contract ("remove full-history entries older than retention_ms").
+        # An explicit per-category override via ``retentions`` still wins when
+        # present. Previously the classified default (30 days) silently shadowed
+        # ``retention_ms`` here, so callers (and the
+        # AI_COMPANION_FULL_HISTORY_RETENTION_MS env) had no effect on the
+        # full-history window -- entries were never purged under a short window.
+        if retentions and "fullHistory" in retentions:
+            policy["fullHistory"] = retentions["fullHistory"]
+        else:
+            policy["fullHistory"] = retention_ms
 
         now = datetime.now(timezone.utc)
         total_removed = 0
