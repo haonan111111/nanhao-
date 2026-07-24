@@ -1,0 +1,69 @@
+sequenceDiagram
+    autonumber
+    participant BE as BackendClient
+    participant Loop as DeviceAgentLoop
+    participant Exec as CommandExecutor
+    participant Hold as RenderSurfaceHolder
+    participant Runner as LocalActionRunner
+    participant Audio as AndroidAudioTestController
+    participant View as DisplayTestView
+    participant Rep as RunReporter
+    participant Store as AcceptanceReportStore
+
+    Note over Loop,Store: 5.1 命令 pending → 真实执行 → 报告落盘
+    BE->>Loop: pending(deviceId)
+    Loop->>Exec: execute(command, now)
+    Exec->>Exec: 校验/TTL/设备匹配/幂等(Journal)
+    Exec->>Exec: RECEIVED → EXECUTING
+    Exec->>Runner: execute(command)
+    alt AudioTtsPayload
+        Runner->>Audio: playChannel(LEFT, dur)
+        Audio-->>Runner: NOT_RUN + playback_requires_physical_verification
+        Runner->>Audio: playChannel(RIGHT, dur)
+        Audio-->>Runner: NOT_RUN + playback_requires_physical_verification
+        Runner->>Audio: captureFor(captureMs)
+        Audio-->>Runner: NOT_RUN / BLOCKED + analysis
+        Runner->>Rep: recordCommandChecks(cid, [3 checks])  %% 播放保持 not_run
+        Runner->>Rep: writeActive()
+        Rep->>Store: write(report, endedAt=null)  %% 原子落盘 hardware.acceptance.v1
+        Store-->>Rep: File
+        Runner-->>Exec: true  (仅当播放无硬错 且 capture!=BLOCKED)
+    else AvatarStatePayload
+        Runner->>Hold: get() view
+        alt view != null
+            Runner->>View: setAvatarState(state)
+            Runner->>View: 轮询 frameTimingSnapshot() 等帧(frameWaitMs)
+            View-->>Runner: sampleCount / fps / stalls
+            Runner->>Rep: recordCommandChecks(cid, [avatar check PASS|NOT_RUN])
+            Runner->>Rep: writeActive() -> Store.write
+            Runner-->>Exec: (status==PASS)
+        else view == null (降级)
+            Runner->>Rep: recordCommandChecks(cid, [avatar BLOCKED])
+            Runner->>Rep: writeActive()
+            Runner-->>Exec: false  %% 不谎报
+        end
+    end
+    Exec-->>Loop: ExecutionOutcome(success, shouldAck, code)
+    Loop->>BE: postEvent + acknowledge (success 时)
+    Note right of Exec: 若 Runner 返回 false → INDETERMINATE，不 ack（诚实）
+
+    Note over BE,Store: 5.2 开机 → BootReceiver → Service 自启
+    participant Sys as System(BOOT_COMPLETED)
+    participant BR as BootReceiver
+    participant Svc as DeviceAgentService
+    participant Cfg as AcceptanceConfigStore
+    participant MA as MainActivity
+    Sys->>BR: BOOT_COMPLETED
+    BR->>BR: decideBootAction(loader)
+    BR->>Cfg: load()
+    alt Configured
+        BR->>Svc: startForegroundService(ACTION_START)
+        Svc->>Svc: startInForeground() + startLoopIfConfigured()
+        Svc->>MA: ensureDisplayVisible() (startActivity NEW_TASK)
+        MA->>Hold: view = renderView  %% 渲染面就绪
+        Svc->>Runner: 构造(LocalActionRunner + RunReporter)
+        Svc->>Loop: 启动轮询 (见 5.1)
+    else NotConfigured
+        BR->>MA: OpenConfig (startActivity ConfigActivity)  %% 引导，不静默
+        Note right of BR: 或回退 recordDeviceAgentStatus(NOT_CONFIGURED)
+    end

@@ -10,15 +10,21 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import com.ai3dcompanion.acceptance.R
-import com.ai3dcompanion.acceptance.command.CommandActionRunner
+import com.ai3dcompanion.acceptance.MainActivity
+import com.ai3dcompanion.acceptance.action.LocalActionRunner
+import com.ai3dcompanion.acceptance.audio.AndroidAudioTestController
 import com.ai3dcompanion.acceptance.command.CommandExecutor
 import com.ai3dcompanion.acceptance.command.CommandJournal
 import com.ai3dcompanion.acceptance.command.ExecutionOutcome
 import com.ai3dcompanion.acceptance.command.JournalState
 import com.ai3dcompanion.acceptance.command.SharedPreferencesCommandJournal
-import com.ai3dcompanion.acceptance.config.AcceptanceConfigStore
 import com.ai3dcompanion.acceptance.config.AcceptanceConfig
+import com.ai3dcompanion.acceptance.config.AcceptanceConfigStore
 import com.ai3dcompanion.acceptance.config.DeviceAgentStatus
+import com.ai3dcompanion.acceptance.identity.DeviceIdentityCollector
+import com.ai3dcompanion.acceptance.render.RenderSurfaceHolder
+import com.ai3dcompanion.acceptance.report.AcceptanceReportStore
+import com.ai3dcompanion.acceptance.report.RunReporter
 import com.ai3dcompanion.acceptance.network.BackendClient
 import com.ai3dcompanion.acceptance.network.HttpBackendClient
 import com.ai3dcompanion.acceptance.network.RetryPolicy
@@ -232,24 +238,64 @@ class DeviceAgentService : Service() {
             }
         }
 
+        // Ensure the rendering surface exists: MainActivity hosts the
+        // DisplayTestView, so bring it to the foreground. If the firmware forbids
+        // a background Activity start, avatar_state degrades to BLOCKED instead of
+        // being claimed as rendered.
+        ensureDisplayVisible()
+
         stopRequested.set(false)
         worker.execute {
             DeviceAgentWorker(
                 runLoop = {
                     store.recordDeviceAgentStatus(DeviceAgentStatus.RUNNING)
+                    val reporter = createReporter(config)
+                    val audio = AndroidAudioTestController(applicationContext)
                     val journal = SharedPreferencesCommandJournal(this)
-                    val commandExecutor = CommandExecutor(config.deviceId, journal, unavailableActionRunner)
-                    DeviceAgentLoop(
-                        backendClient = HttpBackendClient(config.baseUrl),
-                        commandExecutor = commandExecutor,
-                        commandJournal = journal,
-                        deviceId = config.deviceId,
-                        pollIntervalMs = config.pollIntervalMs,
-                        stopRequested = stopRequested::get,
-                    ).run()
+                    val commandExecutor = CommandExecutor(
+                        expectedDeviceId = config.deviceId,
+                        journal = journal,
+                        actionRunner = LocalActionRunner(audio, RenderSurfaceHolder, reporter),
+                    )
+                    try {
+                        DeviceAgentLoop(
+                            backendClient = HttpBackendClient(config.baseUrl),
+                            commandExecutor = commandExecutor,
+                            commandJournal = journal,
+                            deviceId = config.deviceId,
+                            pollIntervalMs = config.pollIntervalMs,
+                            stopRequested = stopRequested::get,
+                        ).run()
+                    } finally {
+                        // Persist the completed report (endedAt set) before the
+                        // lifecycle records the terminal status and stops.
+                        reporter.finalize()
+                    }
                 },
                 finish = lifecycle::finish,
             ).run()
+        }
+    }
+
+    private fun createReporter(config: AcceptanceConfig): RunReporter {
+        val identity = DeviceIdentityCollector.collect(config.deviceId, this)
+        val store = AcceptanceReportStore(this)
+        val runId = RUN_ID_PREFIX +
+            config.deviceId.replace(Regex("[^A-Za-z0-9_-]"), "_") +
+            RUN_ID_SEPARATOR +
+            System.currentTimeMillis().toString(36)
+        return RunReporter(runId, identity, store)
+    }
+
+    private fun ensureDisplayVisible() {
+        try {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (_: Exception) {
+            // Headless firmware may forbid background Activity starts. The runner
+            // degrades avatar_state to BLOCKED rather than claiming a render.
         }
     }
 
@@ -301,8 +347,7 @@ class DeviceAgentService : Service() {
         const val ACTION_STOP = "com.ai3dcompanion.acceptance.action.STOP_DEVICE_AGENT"
         private const val NOTIFICATION_CHANNEL_ID = "device_agent"
         private const val NOTIFICATION_ID = 1001
-
-        // Task 9 wires renderer and audio controllers. Until then, never claim local execution success.
-        private val unavailableActionRunner = CommandActionRunner { false }
+        private const val RUN_ID_PREFIX = "acceptance-"
+        private const val RUN_ID_SEPARATOR = "-"
     }
 }

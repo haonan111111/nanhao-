@@ -5,4 +5,13 @@
     <string name="device_agent_notification_title">Device agent active</string>
     <string name="device_agent_notification_text">Polling the configured acceptance backend</string>
     <string name="device_agent_stop_action">Stop</string>
+    <string name="config_title">Acceptance configuration</string>
+    <string name="config_hint_base_url">Backend base URL (https://…)</string>
+    <string name="config_hint_device_id">Device ID</string>
+    <string name="config_hint_poll_interval">Poll interval (ms, 250–300000)</string>
+    <string name="config_save">Save</string>
+    <string name="config_saved">Configuration saved</string>
+    <string name="config_error_poll_interval">Poll interval must be a whole number of milliseconds</string>
+    <string name="config_error_prefix">Configuration error: </string>
+    <string name="config_entry_button">Configure</string>
 </resources>

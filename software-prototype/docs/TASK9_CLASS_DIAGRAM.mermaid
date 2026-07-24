@@ -1,0 +1,142 @@
+classDiagram
+    %% ---- 既有接口/类型（仅引用） ----
+    class CommandActionRunner {
+        <<fun interface>>
+        +execute(command: DeviceCommand): Boolean
+    }
+    class AudioTestController {
+        <<interface>>
+        +captureFor(durationMs: Long): AudioTestResult
+        +playChannel(channel: SpeakerChannel, durationMs: Long): AudioTestResult
+        +deleteTemporaryAudio(): Boolean
+    }
+    class AndroidAudioTestController {
+        +captureFor(durationMs: Long): AudioTestResult
+        +playChannel(channel: SpeakerChannel, durationMs: Long): AudioTestResult
+        +deleteTemporaryAudio(): Boolean
+    }
+    class DisplayTestView {
+        +setAvatarState(state: String)
+        +frameTimingSnapshot(): FrameTimingSnapshot
+        +renderEvidence(): String?
+    }
+    class AcceptanceReportStore {
+        +write(report: AcceptanceReport): File
+    }
+    class ReportJsonEncoder {
+        +encode(report: AcceptanceReport): String
+    }
+    class CommandExecutor {
+        +execute(command: DeviceCommand, nowEpochMs: Long): ExecutionOutcome
+    }
+    class DeviceCommand {
+        +commandId: String
+        +payload: DevicePayload
+    }
+    class AvatarStatePayload
+    class AudioTtsPayload
+    class AcceptanceReport {
+        +runId: String
+        +checks: List~AcceptanceCheck~
+        +metrics: Map~String,Double~
+        +endedAt: String?
+    }
+    class AcceptanceCheck {
+        +id: String
+        +status: CheckStatus
+        +expected: String
+        +observed: String
+        +evidence: String
+    }
+    class CheckStatus {
+        <<enum>>
+        PASS / FAILED / BLOCKED / NOT_RUN
+    }
+    class DeviceAgentService {
+        +onStartCommand(intent): Int
+        -unavailableActionRunner
+        +ensureDisplayVisible()
+    }
+
+    %% ---- 新增类型 ----
+    class LocalActionRunner {
+        -audio: AudioTestController
+        -renderHolder: RenderSurfaceHolder
+        -reporter: RunReporter
+        -captureMs: Long
+        -frameWaitMs: Long
+        +execute(command: DeviceCommand): Boolean
+        -runAvatar(commandId, p): Boolean
+        -runAudio(commandId, p): Boolean
+    }
+    class RunReporter {
+        -runId: String
+        -identity: DeviceIdentity
+        -reportStore: AcceptanceReportStore
+        +addCheck(check: AcceptanceCheck)
+        +addMetric(name: String, value: Double)
+        +recordCommandChecks(commandId: String, checks: List~AcceptanceCheck~)
+        +writeActive(): File?
+        +finalize(): File?
+        -buildReport(endedAt: String?): AcceptanceReport
+    }
+    class RenderSurfaceHolder {
+        <<object>>
+        -view: DisplayTestView?
+        +set(view: DisplayTestView?)
+        +get(): DisplayTestView?
+    }
+    class DeviceIdentity {
+        +deviceId: String
+        +supplier: String
+        +sampleId: String
+        +boardModel: String
+        +firmwareVersion: String
+        +appVersion: String
+        +androidBuild: String
+    }
+    class DeviceIdentityCollector {
+        +collect(deviceId: String, context: Context): DeviceIdentity
+    }
+    class BootReceiver {
+        +onReceive(context: Context, intent: Intent)
+        -handleBoot(context: Context)
+        +decideBootAction(loader): BootAction
+    }
+    class BootAction {
+        <<sealed interface>>
+    }
+    class ConfigActivity {
+        +onSaveClick()
+    }
+    class MainActivity {
+        +onCreate()
+        +onDestroy()
+        +displayTestView(): DisplayTestView
+    }
+
+    %% ---- 关系 ----
+    CommandActionRunner <|.. LocalActionRunner
+    AudioTestController <|.. AndroidAudioTestController
+    LocalActionRunner --> AudioTestController : uses
+    LocalActionRunner --> RenderSurfaceHolder : reads view
+    LocalActionRunner --> RunReporter : feeds checks
+    RenderSurfaceHolder ..> DisplayTestView : holds?
+    MainActivity ..> RenderSurfaceHolder : set/clear
+    RunReporter --> AcceptanceReportStore : write
+    RunReporter --> AcceptanceReport : builds
+    RunReporter --> DeviceIdentity : from collector
+    DeviceIdentityCollector ..> DeviceIdentity : produces
+    CommandExecutor --> CommandActionRunner : invokes
+    DeviceAgentService --> CommandExecutor : constructs
+    DeviceAgentService --> LocalActionRunner : constructs
+    DeviceAgentService --> RunReporter : constructs/finalize
+    DeviceAgentService ..> MainActivity : ensureDisplayVisible
+    BootReceiver ..> DeviceAgentService : startForegroundService(ACTION_START)
+    BootReceiver ..> ConfigActivity : OpenConfig
+    BootReceiver ..> AcceptanceConfigStore : load/recordStatus
+    AvatarStatePayload --|> DeviceCommand : payload
+    AudioTtsPayload --|> DeviceCommand : payload
+    AcceptanceReport "1" *-- "many" AcceptanceCheck
+    AcceptanceCheck --> CheckStatus
+    ConfigActivity ..> AcceptanceConfigStore : save
